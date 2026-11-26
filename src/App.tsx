@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 
-type Pad = { name: string; asset: string; kind: "bgm" | "effect"; key: string | null; gain: number; startSeconds: number; endSeconds: number | null; looping: boolean; fadeMs: number; enabled: boolean };
+type Pad = { name: string; asset: string; kind: "bgm" | "effect"; key: string | null; gain: number; startSeconds: number; endSeconds: number | null; looping: boolean; repeat: "ignore" | "restart"; fadeMs: number; enabled: boolean };
 type OutputDevice = { backend: string; id: string; name: string; configurations: { channels: number; minSampleRate: number; maxSampleRate: number; sampleFormat: string }[] };
 type PlaybackStatus = { failed: boolean; peak: number; playing: { page: number; pad: number; name: string; remainingSeconds: number; looping: boolean; bgm: boolean }[] };
 type Page = { name: string; pads: (Pad | null)[] };
@@ -201,7 +201,7 @@ function App() {
       if (!source) return;
       const asset = await invoke<string>("import_audio", { directory, source });
       const name = source.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "音源";
-      changeDraft({ name, asset, kind: "effect", key: null, gain: 1, startSeconds: 0, endSeconds: null, looping: false, fadeMs: 500, enabled: true });
+      changeDraft({ name, asset, kind: "effect", key: null, gain: 1, startSeconds: 0, endSeconds: null, looping: false, repeat: "ignore", fadeMs: 500, enabled: true });
       setMessage("音源を取り込みました。");
     });
   }
@@ -255,6 +255,7 @@ function App() {
       <aside><h2>{mode === "prepare" ? "パッド設定" : "再生操作"}</h2>{mode !== "prepare" ? <><p>パッドまたは割り当てたキーで再生します。Escで全停止します。</p><h3>再生中のBGM</h3>{playback?.playing.filter(voice => voice.bgm).map(voice => <p key={`${voice.page}-${voice.pad}`}><strong>{voice.name}</strong><br />{voice.looping ? "ループ · " : "残り "}{Math.ceil(voice.remainingSeconds)} 秒</p>)}{!playback?.playing.some(voice => voice.bgm) && <p>再生なし</p>}</> : <>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{draft && <fieldset disabled={busy} className="form">
         <label>名前<input value={draft.name} onChange={e => changeDraft({ ...draft, name: e.target.value })} /></label>
         <label>種別<select value={draft.kind} onChange={e => changeDraft({ ...draft, kind: e.target.value as Pad["kind"] })}><option value="effect">効果音</option><option value="bgm">BGM</option></select></label>
+        {draft.kind === "effect" && <label>再生中にもう一度押したとき<select value={draft.repeat ?? "ignore"} onChange={e => changeDraft({ ...draft, repeat: e.target.value as Pad["repeat"] })}><option value="ignore">再生中は無視</option><option value="restart">頭から再生し直す</option></select></label>}
         <label>キー<input value={draft.key ?? ""} maxLength={1} onChange={e => changeDraft({ ...draft, key: e.target.value || null })} /></label>
         <label>音量 {Math.round(draft.gain * 100)}%<input type="range" min="0" max="1" step="0.01" value={draft.gain} onChange={e => changeDraft({ ...draft, gain: Number(e.target.value) })} /></label>
         <label>開始位置（秒）<input type="number" min="0" step="0.1" value={draft.startSeconds} onChange={e => changeDraft({ ...draft, startSeconds: Number(e.target.value) })} /></label>

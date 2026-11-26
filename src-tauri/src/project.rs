@@ -27,6 +27,8 @@ pub struct Pad {
     pub start_seconds: f64,
     pub end_seconds: Option<f64>,
     pub looping: bool,
+    #[serde(default)]
+    pub repeat: RepeatAction,
     pub fade_ms: u32,
     pub enabled: bool,
 }
@@ -36,6 +38,14 @@ pub struct Pad {
 pub enum PadKind {
     Bgm,
     Effect,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepeatAction {
+    #[default]
+    Ignore,
+    Restart,
 }
 
 impl Project {
@@ -80,5 +90,16 @@ impl Project {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn old_pad_defaults_to_ignoring_repeats() {
+        let json = r#"{"name":"cue","asset":"cue.wav","kind":"effect","key":null,"gain":1.0,"startSeconds":0.0,"endSeconds":null,"looping":false,"fadeMs":500,"enabled":true}"#;
+        let pad: Pad = serde_json::from_str(json).unwrap();
+        assert!(matches!(pad.repeat, RepeatAction::Ignore));
     }
 }

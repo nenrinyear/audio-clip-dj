@@ -2,7 +2,7 @@
 use crate::{
     decode,
     mixer::{Clip, Mixer, StopSignal, Voice},
-    project::{Pad, PadKind},
+    project::{Pad, PadKind, RepeatAction},
 };
 use cpal::{
     FromSample, SampleFormat, SizedSample, StreamConfig,
@@ -221,7 +221,7 @@ impl Engine {
         if session.stop.generation() != generation {
             return Err("停止後の操作です".into());
         }
-        let voice = Voice::new(
+        let mut voice = Voice::new(
             clip,
             index,
             start_frames * 2,
@@ -231,6 +231,7 @@ impl Engine {
             matches!(pad.kind, PadKind::Bgm),
             fade_frames,
         );
+        voice.restart_on_repeat = matches!(pad.repeat, RepeatAction::Restart);
         session
             .commands
             .push(Command::Play(voice, generation))

@@ -19,6 +19,7 @@ pub struct Voice {
     pub looping: bool,
     pub bgm: bool,
     pub fade_frames: usize,
+    pub restart_on_repeat: bool,
     level: f32,
     target: f32,
     step: f32,
@@ -44,6 +45,7 @@ impl Voice {
             looping,
             bgm,
             fade_frames,
+            restart_on_repeat: false,
             level: 1.0,
             target: 1.0,
             step: 0.0,
@@ -118,7 +120,11 @@ impl Mixer {
         {
             return Err("invalid clip");
         }
-        if self.voices.iter().flatten().any(|v| v.id == voice.id) {
+        if let Some(current) = self.voices.iter_mut().flatten().find(|v| v.id == voice.id) {
+            if !voice.bgm && voice.restart_on_repeat {
+                current.position = current.start;
+                return Ok(());
+            }
             return Err("already playing");
         }
         if voice.bgm && self.voices.iter().flatten().any(|v| v.bgm && v.step != 0.0) {
@@ -328,5 +334,26 @@ mod tests {
         mixer.render(&mut out);
         assert_eq!(out, [0.125, -0.125]);
         assert!(mixer.set_group_gains(f32::NAN, 1.0).is_err());
+    }
+    #[test]
+    fn repeated_effect_restarts_from_its_configured_start() {
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(1, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        let clip = Clip {
+            samples: Arc::from([0.1, -0.1, 0.5, -0.5, 0.25, -0.25]),
+        };
+        let mut effect = Voice::new(clip.clone(), 7, 2, 6, 1.0, false, false, 0);
+        effect.restart_on_repeat = true;
+        mixer.play(effect, generation).unwrap();
+        let mut out = [0.0; 2];
+        mixer.render(&mut out);
+        assert_eq!(out, [0.5, -0.5]);
+        let mut repeated = Voice::new(clip, 7, 2, 6, 1.0, false, false, 0);
+        repeated.restart_on_repeat = true;
+        mixer.play(repeated, generation).unwrap();
+        mixer.render(&mut out);
+        assert_eq!(out, [0.5, -0.5]);
     }
 }
