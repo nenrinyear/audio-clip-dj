@@ -162,6 +162,16 @@ impl Mixer {
         self.master = gain;
         Ok(())
     }
+    pub fn active_voices(&self) -> impl Iterator<Item = (usize, usize, bool, bool)> + '_ {
+        self.voices.iter().flatten().map(|voice| {
+            (
+                voice.id,
+                (voice.end - voice.position) / 2,
+                voice.looping,
+                voice.bgm,
+            )
+        })
+    }
     pub fn render(&mut self, output: &mut [f32]) {
         output.fill(0.0);
         let generation = self.stop.generation();

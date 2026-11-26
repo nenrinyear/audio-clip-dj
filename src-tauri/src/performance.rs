@@ -1,6 +1,24 @@
 use crate::{engine::Engine, project::Pad, storage};
 use std::{path::Path, sync::Mutex};
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayingPad {
+    page: usize,
+    pad: usize,
+    name: String,
+    remaining_seconds: f64,
+    looping: bool,
+    bgm: bool,
+}
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PerformanceStatus {
+    failed: bool,
+    peak: f32,
+    playing: Vec<PlayingPad>,
+}
+
 type PreparedPads = Vec<Vec<Option<(usize, Pad)>>>;
 #[derive(Default)]
 pub struct Performance {
@@ -61,6 +79,36 @@ impl Performance {
             .and_then(Option::as_ref)
             .ok_or("パッドが準備されていません")?;
         self.engine.play(*index, settings, generation)
+    }
+    pub fn set_master(&self, gain: f32) -> Result<(), String> {
+        self.engine.set_master(gain)
+    }
+    pub fn status(&self) -> Result<PerformanceStatus, String> {
+        let guard = self.pads.lock().map_err(|e| e.to_string())?;
+        let pages = guard.as_ref().ok_or("再生の準備ができていません")?;
+        let status = self.engine.status()?;
+        let mut playing = Vec::new();
+        for (page_index, page) in pages.iter().enumerate() {
+            for (pad_index, pad) in page.iter().enumerate() {
+                if let Some((id, settings)) = pad {
+                    if let Some(voice) = status.voices.iter().find(|voice| voice.id == *id) {
+                        playing.push(PlayingPad {
+                            page: page_index,
+                            pad: pad_index,
+                            name: settings.name.clone(),
+                            remaining_seconds: voice.remaining_seconds,
+                            looping: voice.looping,
+                            bgm: voice.bgm,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(PerformanceStatus {
+            failed: status.failed,
+            peak: status.peak,
+            playing,
+        })
     }
     pub fn stop_bgm(&self, generation: u64) -> Result<(), String> {
         self.engine.stop_bgm(500, generation)

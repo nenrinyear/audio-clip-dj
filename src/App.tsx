@@ -5,6 +5,7 @@ import "./App.css";
 
 type Pad = { name: string; asset: string; kind: "bgm" | "effect"; key: string | null; gain: number; startSeconds: number; endSeconds: number | null; looping: boolean; fadeMs: number; enabled: boolean };
 type OutputDevice = { backend: string; id: string; name: string; configurations: { channels: number; minSampleRate: number; maxSampleRate: number; sampleFormat: string }[] };
+type PlaybackStatus = { failed: boolean; peak: number; playing: { page: number; pad: number; name: string; remainingSeconds: number; looping: boolean; bgm: boolean }[] };
 type Page = { name: string; pads: (Pad | null)[] };
 type Project = { version: number; name: string; pages: Page[] };
 
@@ -19,6 +20,8 @@ function App() {
   const [outputs, setOutputs] = useState<OutputDevice[]>([]);
   const [outputId, setOutputId] = useState(() => localStorage.getItem("outputDeviceId") || "");
   const [showOutputs, setShowOutputs] = useState(false);
+  const [playback, setPlayback] = useState<PlaybackStatus | null>(null);
+  const [master, setMaster] = useState(1);
   const [mode, setMode] = useState<"prepare" | "running" | "stopped">("prepare");
   const generation = useRef<number | null>(null);
   const stopCount = useRef(0);
@@ -43,6 +46,7 @@ function App() {
       const initialStopCount = stopCount.current;
       await invoke("prepare_performance", { directory, deviceId: outputId });
       if (stopCount.current !== initialStopCount) { await invoke("close_performance"); return; }
+      await invoke("set_master", { gain: master });
       const token = await invoke<number>("resume_performance");
       if (stopCount.current !== initialStopCount) { await invoke("stop_all"); await invoke("close_performance"); return; }
       generation.current = token; setMode("running");
@@ -75,11 +79,14 @@ function App() {
     return () => window.removeEventListener("keydown", handleKey);
   }, [mode, project]);
   useEffect(() => {
-    if (mode === "prepare") return;
-    const timer = window.setInterval(() => { void invoke<boolean>("output_failed").then(failed => {
-      if (failed) { generation.current = null; setMode("stopped"); setMessage("出力機器に異常があります。準備画面に戻り、出力先を確認してください。"); }
-    }); }, 500);
-    return () => window.clearInterval(timer);
+    if (mode === "prepare") { setPlayback(null); return; }
+    let active = true;
+    const timer = window.setInterval(() => { void invoke<PlaybackStatus>("performance_status").then(status => {
+      if (!active) return;
+      setPlayback(status);
+      if (status.failed) { generation.current = null; setMode("stopped"); setMessage("出力機器に異常があります。準備画面に戻り、出力先を確認してください。"); }
+    }).catch(error => { if (active) setMessage(String(error)); }); }, 150);
+    return () => { active = false; window.clearInterval(timer); };
   }, [mode]);
 
   async function run(action: () => Promise<void>) {
@@ -153,10 +160,10 @@ function App() {
     {showOutputs && <section className="output-settings"><h2>出力機器</h2><p>このコンピュータで使う機器を選択します。出力の再生機能は開発中です。</p><label>出力先<select value={outputId} onChange={e => { setOutputId(e.target.value); localStorage.setItem("outputDeviceId", e.target.value); }}><option value="">選択してください</option>{outputId && !outputs.some(device => device.id === outputId) && <option value={outputId}>保存した機器が見つかりません</option>}{outputs.map(device => <option key={device.id} value={device.id}>{device.backend} / {device.name}</option>)}</select></label>{outputs.filter(device => device.id === outputId).map(device => <p key={device.id}>対応形式 {device.configurations.map(config => `${config.channels}ch ${config.minSampleRate}–${config.maxSampleRate} Hz ${config.sampleFormat}`).join(" / ") || "取得できません"}</p>)}<button disabled={busy || !outputs.some(device => device.id === outputId)} onClick={() => run(async () => { await invoke("start_output_test", { deviceId: outputId }); setMessage("選択した機器の最初の2チャンネルでテスト音を1秒間再生します。"); })}>テスト音を再生</button> <button onClick={() => invoke("stop_output_test")}>テスト音を停止</button> <button disabled={busy} onClick={refreshOutputs}>再検出</button> <button onClick={() => setShowOutputs(false)}>閉じる</button></section>}
     {message && <div className="message" role="status">{message}</div>}
     {!project ? <section className="empty"><h2>プロジェクトを開く</h2><p>公演ごとにフォルダを作成し、音源とパッドの設定を保存します。</p><button onClick={() => chooseProject(true)} disabled={busy}>新規プロジェクト</button></section> : <>
-      <div className="transport">{mode === "prepare" ? <button disabled={busy} className="primary" onClick={startPerformance}>リハーサルを開始</button> : <><button disabled={busy || mode !== "stopped"} onClick={resumePerformance}>操作を再開</button><button disabled={mode !== "running"} onClick={() => { const token = generation.current; if (token !== null) void invoke("stop_bgm", { generation: token }).catch(error => setMessage(String(error))); }}>BGM停止</button><button disabled={busy} onClick={leavePerformance}>準備画面に戻る</button></>}<span>出力先 {outputs.find(device => device.id === outputId)?.name || (outputId ? "選択済み" : "未選択")}</span></div>
+      <div className="transport">{mode === "prepare" ? <button disabled={busy} className="primary" onClick={startPerformance}>リハーサルを開始</button> : <><button disabled={busy || mode !== "stopped"} onClick={resumePerformance}>操作を再開</button><button disabled={mode !== "running"} onClick={() => { const token = generation.current; if (token !== null) void invoke("stop_bgm", { generation: token }).catch(error => setMessage(String(error))); }}>BGM停止</button><button disabled={busy} onClick={leavePerformance}>準備画面に戻る</button></>}<span>出力先 {outputs.find(device => device.id === outputId)?.name || (outputId ? "選択済み" : "未選択")}</span>{mode !== "prepare" && <><label className="master">マスター {Math.round(master * 100)}%<input type="range" min="0" max="1" step="0.01" value={master} onChange={e => { const value = Number(e.target.value); setMaster(value); void invoke("set_master", { gain: value }).catch(error => setMessage(String(error))); }} /></label><meter min="0" max="1" value={playback?.peak ?? 0} aria-label="出力レベル" /></>}</div>
       <div className="toolbar"><div><strong>{project.name}</strong><small>{directory}</small></div><div className="tabs">{project.pages.map((p, i) => <button className={i === pageIndex ? "active" : ""} key={i} onClick={() => { setPageIndex(i); setSelected(null); setDraft(null); }}>{p.name}</button>)}<button disabled={busy || mode !== "prepare"} onClick={addPage}>＋ ページ</button></div></div>
-      <div className="workspace"><div className="grid">{page?.pads.map((pad, i) => <button key={i} className={`pad ${selected === i ? "selected" : ""} ${pad ? "filled" : ""}`} onClick={() => mode === "prepare" ? editPad(i) : void playPad(pageIndex, i)} disabled={mode === "stopped" || (mode === "running" && !pad?.enabled)}><span>{pad?.kind === "bgm" ? "BGM" : pad ? "効果音" : "空き"}</span><strong>{pad?.name || "音源を追加"}</strong><small>{pad?.key || "キー未設定"}</small></button>)}</div>
-      <aside><h2>{mode === "prepare" ? "パッド設定" : "再生操作"}</h2>{mode !== "prepare" ? <p>パッドまたは割り当てたキーで再生します。Escで全停止します。</p> : <>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{draft && <div className="form">
+      <div className="workspace"><div className="grid">{page?.pads.map((pad, i) => <button key={i} className={`pad ${selected === i ? "selected" : ""} ${pad ? "filled" : ""} ${mode === "running" && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i) ? "playing" : ""}`} onClick={() => mode === "prepare" ? editPad(i) : void playPad(pageIndex, i)} disabled={mode === "stopped" || (mode === "running" && !pad?.enabled)}><span>{mode === "running" && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i) ? "再生中" : pad?.kind === "bgm" ? "BGM" : pad ? "効果音" : "空き"}</span><strong>{pad?.name || "音源を追加"}</strong><small>{pad?.key || "キー未設定"}</small></button>)}</div>
+      <aside><h2>{mode === "prepare" ? "パッド設定" : "再生操作"}</h2>{mode !== "prepare" ? <><p>パッドまたは割り当てたキーで再生します。Escで全停止します。</p><h3>再生中のBGM</h3>{playback?.playing.filter(voice => voice.bgm).map(voice => <p key={`${voice.page}-${voice.pad}`}><strong>{voice.name}</strong><br />{voice.looping ? "ループ · " : "残り "}{Math.ceil(voice.remainingSeconds)} 秒</p>)}{!playback?.playing.some(voice => voice.bgm) && <p>再生なし</p>}</> : <>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{draft && <div className="form">
         <label>名前<input value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
         <label>種別<select value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as Pad["kind"] })}><option value="effect">効果音</option><option value="bgm">BGM</option></select></label>
         <label>キー<input value={draft.key ?? ""} maxLength={1} onChange={e => setDraft({ ...draft, key: e.target.value || null })} /></label>

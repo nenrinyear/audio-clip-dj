@@ -13,7 +13,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -22,6 +22,36 @@ use std::{
 
 const VOICES: usize = 32;
 const QUEUE: usize = 128;
+
+struct Telemetry {
+    voices: [AtomicU64; VOICES],
+    peak: AtomicU32,
+    master: AtomicU32,
+}
+impl Default for Telemetry {
+    fn default() -> Self {
+        Self {
+            voices: std::array::from_fn(|_| AtomicU64::new(0)),
+            peak: AtomicU32::new(0),
+            master: AtomicU32::new(1.0_f32.to_bits()),
+        }
+    }
+}
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceStatus {
+    pub id: usize,
+    pub remaining_seconds: f64,
+    pub looping: bool,
+    pub bgm: bool,
+}
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStatus {
+    pub failed: bool,
+    pub peak: f32,
+    pub voices: Vec<VoiceStatus>,
+}
 
 enum Command {
     Resume(u64),
@@ -36,6 +66,7 @@ struct Session {
     worker: Option<JoinHandle<()>>,
     rate: u32,
     clips: Vec<Clip>,
+    telemetry: Arc<Telemetry>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -62,23 +93,24 @@ impl Engine {
         let thread_alive = alive.clone();
         let failed = Arc::new(AtomicBool::new(false));
         let thread_failed = failed.clone();
+        let telemetry = Arc::new(Telemetry::default());
+        let thread_telemetry = telemetry.clone();
         let (tx, rx) = mpsc::sync_channel(1);
-        let worker =
-            thread::spawn(
-                move || match open_stream(&id, consumer, thread_stop, thread_failed) {
-                    Ok((stream, rate)) => {
-                        if tx.send(Ok(rate)).is_ok() {
-                            while thread_alive.load(Ordering::SeqCst) {
-                                thread::sleep(Duration::from_millis(10));
-                            }
+        let worker = thread::spawn(move || {
+            match open_stream(&id, consumer, thread_stop, thread_failed, thread_telemetry) {
+                Ok((stream, rate)) => {
+                    if tx.send(Ok(rate)).is_ok() {
+                        while thread_alive.load(Ordering::SeqCst) {
+                            thread::sleep(Duration::from_millis(10));
                         }
-                        drop(stream);
                     }
-                    Err(error) => {
-                        let _ = tx.send(Err(error));
-                    }
-                },
-            );
+                    drop(stream);
+                }
+                Err(error) => {
+                    let _ = tx.send(Err(error));
+                }
+            }
+        });
         let rate = match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(rate)) => rate,
             result => {
@@ -99,6 +131,7 @@ impl Engine {
             worker: Some(worker),
             rate,
             clips: Vec::new(),
+            telemetry,
         });
         Ok(rate)
     }
@@ -197,6 +230,44 @@ impl Engine {
             .push(Command::StopBgm(frames, generation))
             .map_err(|_| "操作が混み合っています".into())
     }
+    pub fn set_master(&self, gain: f32) -> Result<(), String> {
+        if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
+            return Err("音量が不正です".into());
+        }
+        let guard = self.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_ref().ok_or("出力が開始されていません")?;
+        session
+            .telemetry
+            .master
+            .store(gain.to_bits(), Ordering::Relaxed);
+        Ok(())
+    }
+    pub fn status(&self) -> Result<EngineStatus, String> {
+        let guard = self.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_ref().ok_or("出力が開始されていません")?;
+        let voices = session
+            .telemetry
+            .voices
+            .iter()
+            .filter_map(|slot| {
+                let value = slot.load(Ordering::Relaxed);
+                if value == 0 {
+                    return None;
+                }
+                Some(VoiceStatus {
+                    id: ((value >> 32) - 1) as usize,
+                    remaining_seconds: (value as u32 & 0x3fff_ffff) as f64 / session.rate as f64,
+                    looping: value & (1 << 31) != 0,
+                    bgm: value & (1 << 30) != 0,
+                })
+            })
+            .collect();
+        Ok(EngineStatus {
+            failed: session.failed.load(Ordering::SeqCst),
+            peak: f32::from_bits(session.telemetry.peak.load(Ordering::Relaxed)),
+            voices,
+        })
+    }
     pub fn stop(&self) {
         self.stop.stop();
     }
@@ -225,6 +296,7 @@ fn open_stream(
     commands: Consumer<Command>,
     stop: StopSignal,
     failed: Arc<AtomicBool>,
+    telemetry: Arc<Telemetry>,
 ) -> Result<(cpal::Stream, u32), String> {
     let id: cpal::DeviceId = id.parse().map_err(|e: cpal::Error| e.to_string())?;
     let host = cpal::host_from_id(id.host()).map_err(|e| e.to_string())?;
@@ -237,11 +309,11 @@ fn open_stream(
     }
     let rate = config.sample_rate;
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, config, commands, stop, failed)?,
-        SampleFormat::F64 => build::<f64>(&device, config, commands, stop, failed)?,
-        SampleFormat::I16 => build::<i16>(&device, config, commands, stop, failed)?,
-        SampleFormat::I32 => build::<i32>(&device, config, commands, stop, failed)?,
-        SampleFormat::U16 => build::<u16>(&device, config, commands, stop, failed)?,
+        SampleFormat::F32 => build::<f32>(&device, config, commands, stop, failed, telemetry)?,
+        SampleFormat::F64 => build::<f64>(&device, config, commands, stop, failed, telemetry)?,
+        SampleFormat::I16 => build::<i16>(&device, config, commands, stop, failed, telemetry)?,
+        SampleFormat::I32 => build::<i32>(&device, config, commands, stop, failed, telemetry)?,
+        SampleFormat::U16 => build::<u16>(&device, config, commands, stop, failed, telemetry)?,
         other => return Err(format!("このサンプル形式には対応していません: {other}")),
     };
     stream.play().map_err(|e| e.to_string())?;
@@ -254,6 +326,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     mut commands: Consumer<Command>,
     stop: StopSignal,
     failed: Arc<AtomicBool>,
+    telemetry: Arc<Telemetry>,
 ) -> Result<cpal::Stream, String> {
     let channels = config.channels as usize;
     let mut mixer = Mixer::new(VOICES, stop.clone());
@@ -276,6 +349,8 @@ fn build<T: SizedSample + FromSample<f32>>(
                         Command::StopBgm(frames, generation) => mixer.stop_bgm(frames, generation),
                     }
                 }
+                let _ = mixer.set_master(f32::from_bits(telemetry.master.load(Ordering::Relaxed)));
+                let mut peak = 0.0_f32;
                 let mut buffer = [0.0f32; 512];
                 for chunk in output.chunks_mut(channels * 256) {
                     let frames = chunk.len() / channels;
@@ -283,6 +358,9 @@ fn build<T: SizedSample + FromSample<f32>>(
                     mixer.render(stereo);
                     if failed.load(Ordering::SeqCst) {
                         stereo.fill(0.0);
+                    }
+                    for sample in stereo.iter() {
+                        peak = peak.max(sample.abs());
                     }
                     for (frame, values) in chunk.chunks_mut(channels).zip(stereo.chunks_exact(2)) {
                         for (index, sample) in frame.iter_mut().enumerate() {
@@ -293,6 +371,17 @@ fn build<T: SizedSample + FromSample<f32>>(
                             });
                         }
                     }
+                }
+                telemetry.peak.store(peak.to_bits(), Ordering::Relaxed);
+                let mut voices = mixer.active_voices();
+                for slot in &telemetry.voices {
+                    let value = voices.next().map_or(0, |(id, remaining, looping, bgm)| {
+                        (((id as u64) + 1) << 32)
+                            | (remaining.min(0x3fff_ffff) as u64)
+                            | ((looping as u64) << 31)
+                            | ((bgm as u64) << 30)
+                    });
+                    slot.store(value, Ordering::Relaxed);
                 }
             },
             move |_| {

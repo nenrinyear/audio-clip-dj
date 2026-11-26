@@ -3,3 +3,5 @@
 .output-settings{background:#1c2634;border:1px solid #334255;border-radius:8px;padding:16px;margin-top:20px}.output-settings p{color:#b9cadb}.output-settings label{max-width:600px;margin-bottom:14px}
 
 .transport{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:20px}.transport span{color:#a9b9cb}.emergency{background:#862f35;border-color:#d76d70;color:#fff;font-weight:700}
+
+.pad.playing{background:#1d625b;border-color:#69d9c8}.master{display:flex;align-items:center;gap:8px}.master input{width:110px}meter{width:110px;height:15px}
