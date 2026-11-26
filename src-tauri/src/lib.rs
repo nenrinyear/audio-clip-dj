@@ -1,4 +1,5 @@
 pub mod decode;
+pub mod devices;
 pub mod mixer;
 pub mod project;
 pub mod storage;
@@ -78,6 +79,11 @@ fn check_assets(directory: String, project: Project) -> Result<Vec<String>, Stri
     Ok(storage::missing_assets(Path::new(&directory), &project))
 }
 
+#[tauri::command]
+fn list_outputs() -> Result<Vec<devices::OutputDevice>, String> {
+    devices::outputs()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -88,7 +94,8 @@ pub fn run() {
             open_project,
             save_project,
             import_audio,
-            check_assets
+            check_assets,
+            list_outputs
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

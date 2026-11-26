@@ -26,6 +26,7 @@ tempfile = "3.27.0"
 uuid = { version = "1.29.3", features = ["v4"] }
 symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "mp3"] }
 tauri-plugin-dialog = "2.8.4"
+cpal = "0.18"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
