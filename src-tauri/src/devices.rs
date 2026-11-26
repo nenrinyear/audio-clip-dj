@@ -95,14 +95,49 @@ pub fn routed_sample(index: usize, first_channel: usize, left: f32, right: f32) 
     }
 }
 
+/// Reject a monitor channel pair that overlaps the venue pair on the same device.
+/// Channel pairs are contiguous even-indexed stereo pairs, so a conflict occurs only
+/// when both the device and the first channel match.
+pub fn check_channel_conflict(
+    venue_device: Option<&str>,
+    venue_first_channel: usize,
+    monitor_device: &str,
+    monitor_first_channel: usize,
+) -> Result<(), String> {
+    if monitor_first_channel % 2 != 0 {
+        return Err("ステレオのチャンネルペアを選択してください".into());
+    }
+    if venue_device.is_some_and(|device| device == monitor_device)
+        && venue_first_channel == monitor_first_channel
+    {
+        return Err("試聴用チャンネルは会場用チャンネルと重なっています".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::routed_sample;
+    use super::{check_channel_conflict, routed_sample};
     #[test]
     fn stereo_pair_leaves_other_channels_silent() {
         let output: Vec<_> = (0..6)
             .map(|index| routed_sample(index, 2, 0.5, -0.25))
             .collect();
         assert_eq!(output, [0.0, 0.0, 0.5, -0.25, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn monitor_conflict_only_when_same_device_and_channel() {
+        // Different devices never conflict.
+        assert!(check_channel_conflict(Some("a"), 0, "b", 0).is_ok());
+        // Same device, different channel pairs never conflict.
+        assert!(check_channel_conflict(Some("a"), 0, "a", 2).is_ok());
+        assert!(check_channel_conflict(Some("a"), 2, "a", 0).is_ok());
+        // No venue selected never conflicts.
+        assert!(check_channel_conflict(None, 0, "a", 0).is_ok());
+        // Same device and same channel pair conflicts.
+        assert!(check_channel_conflict(Some("a"), 0, "a", 0).is_err());
+        // Odd monitor channel is rejected.
+        assert!(check_channel_conflict(Some("a"), 0, "a", 1).is_err());
     }
 }

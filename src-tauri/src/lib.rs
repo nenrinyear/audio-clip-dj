@@ -2,6 +2,7 @@ pub mod decode;
 pub mod devices;
 pub mod engine;
 pub mod mixer;
+pub mod monitor;
 pub mod output_test;
 pub mod performance;
 pub mod project;
@@ -110,6 +111,63 @@ fn stop_output_test(state: tauri::State<'_, output_test::OutputTest>) {
 }
 
 #[tauri::command]
+fn check_monitor_conflict(
+    venue_device_id: Option<String>,
+    venue_first_channel: usize,
+    monitor_device_id: String,
+    monitor_first_channel: usize,
+) -> Result<(), String> {
+    devices::check_channel_conflict(
+        venue_device_id.as_deref(),
+        venue_first_channel,
+        &monitor_device_id,
+        monitor_first_channel,
+    )
+}
+
+#[tauri::command]
+fn start_monitor_test(
+    device_id: String,
+    first_channel: usize,
+    gain: f32,
+    state: tauri::State<'_, monitor::Monitor>,
+) -> Result<u32, String> {
+    state.test(&device_id, first_channel, gain)
+}
+
+#[tauri::command]
+fn start_audition(
+    directory: String,
+    asset: String,
+    start_seconds: f64,
+    end_seconds: Option<f64>,
+    device_id: String,
+    first_channel: usize,
+    gain: f32,
+    state: tauri::State<'_, monitor::Monitor>,
+) -> Result<u32, String> {
+    state.audition(
+        &directory,
+        &asset,
+        start_seconds,
+        end_seconds,
+        &device_id,
+        first_channel,
+        gain,
+    )
+}
+
+#[tauri::command]
+fn stop_monitor(state: tauri::State<'_, monitor::Monitor>) {
+    state.stop();
+}
+
+#[tauri::command]
+fn monitor_status(state: tauri::State<'_, monitor::Monitor>) -> monitor::MonitorStatus {
+    state.status()
+}
+
+#[tauri::command]
 async fn prepare_performance(
     directory: String,
     device_id: String,
@@ -183,6 +241,7 @@ pub fn run() {
         .manage(StorageLock::default())
         .manage(performance::Performance::default())
         .manage(output_test::OutputTest::default())
+        .manage(monitor::Monitor::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             create_project,
@@ -194,6 +253,11 @@ pub fn run() {
             list_outputs,
             start_output_test,
             stop_output_test,
+            check_monitor_conflict,
+            start_monitor_test,
+            start_audition,
+            stop_monitor,
+            monitor_status,
             prepare_performance,
             resume_performance,
             play_pad,
