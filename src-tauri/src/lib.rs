@@ -1,5 +1,6 @@
 pub mod decode;
 pub mod devices;
+pub mod engine;
 pub mod mixer;
 pub mod output_test;
 pub mod project;

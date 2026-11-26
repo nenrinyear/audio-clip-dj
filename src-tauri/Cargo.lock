@@ -240,6 +240,7 @@ name = "audio-clip-bootstrap"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "rtrb",
  "serde",
  "serde_json",
  "symphonia",
@@ -3226,6 +3227,12 @@ dependencies = [
  "web-sys",
  "windows-sys 0.61.2",
 ]
+
+[[package]]
+name = "rtrb"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5974e397833d890f2f74963408e0d4a6cd8eda2f6a445ae06750291b5d7a997e"
 
 [[package]]
 name = "rustc-hash"
