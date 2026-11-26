@@ -90,9 +90,10 @@ fn list_outputs() -> Result<Vec<devices::OutputDevice>, String> {
 #[tauri::command]
 fn start_output_test(
     device_id: String,
+    first_channel: usize,
     state: tauri::State<'_, output_test::OutputTest>,
 ) -> Result<(), String> {
-    state.start(device_id)
+    state.start(device_id, first_channel)
 }
 
 #[tauri::command]
@@ -104,11 +105,12 @@ fn stop_output_test(state: tauri::State<'_, output_test::OutputTest>) {
 async fn prepare_performance(
     directory: String,
     device_id: String,
+    first_channel: usize,
     state: tauri::State<'_, performance::Performance>,
     test: tauri::State<'_, output_test::OutputTest>,
 ) -> Result<u32, String> {
     test.stop();
-    state.prepare(&directory, device_id)
+    state.prepare(&directory, device_id, first_channel)
 }
 #[tauri::command]
 fn resume_performance(state: tauri::State<'_, performance::Performance>) -> Result<u64, String> {

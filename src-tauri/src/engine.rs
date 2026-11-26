@@ -83,7 +83,7 @@ pub struct Engine {
     stop: StopSignal,
 }
 impl Engine {
-    pub fn open(&self, id: String) -> Result<u32, String> {
+    pub fn open(&self, id: String, first_channel: usize) -> Result<u32, String> {
         let mut session = self.session.lock().map_err(|e| e.to_string())?;
         *session = None;
         let (producer, consumer) = RingBuffer::new(QUEUE);
@@ -97,7 +97,14 @@ impl Engine {
         let thread_telemetry = telemetry.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         let worker = thread::spawn(move || {
-            match open_stream(&id, consumer, thread_stop, thread_failed, thread_telemetry) {
+            match open_stream(
+                &id,
+                first_channel,
+                consumer,
+                thread_stop,
+                thread_failed,
+                thread_telemetry,
+            ) {
                 Ok((stream, rate)) => {
                     if tx.send(Ok(rate)).is_ok() {
                         while thread_alive.load(Ordering::SeqCst) {
@@ -293,6 +300,7 @@ impl Engine {
 
 fn open_stream(
     id: &str,
+    first_channel: usize,
     commands: Consumer<Command>,
     stop: StopSignal,
     failed: Arc<AtomicBool>,
@@ -301,7 +309,7 @@ fn open_stream(
     let id: cpal::DeviceId = id.parse().map_err(|e: cpal::Error| e.to_string())?;
     let host = cpal::host_from_id(id.host()).map_err(|e| e.to_string())?;
     let device = host.device_by_id(&id).ok_or("出力機器が見つかりません")?;
-    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let supported = crate::devices::output_config(&device, first_channel)?;
     let format = supported.sample_format();
     let config: StreamConfig = supported.into();
     if config.channels < 2 || config.sample_rate == 0 {
@@ -309,11 +317,51 @@ fn open_stream(
     }
     let rate = config.sample_rate;
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, config, commands, stop, failed, telemetry)?,
-        SampleFormat::F64 => build::<f64>(&device, config, commands, stop, failed, telemetry)?,
-        SampleFormat::I16 => build::<i16>(&device, config, commands, stop, failed, telemetry)?,
-        SampleFormat::I32 => build::<i32>(&device, config, commands, stop, failed, telemetry)?,
-        SampleFormat::U16 => build::<u16>(&device, config, commands, stop, failed, telemetry)?,
+        SampleFormat::F32 => build::<f32>(
+            &device,
+            config,
+            commands,
+            stop,
+            failed,
+            telemetry,
+            first_channel,
+        )?,
+        SampleFormat::F64 => build::<f64>(
+            &device,
+            config,
+            commands,
+            stop,
+            failed,
+            telemetry,
+            first_channel,
+        )?,
+        SampleFormat::I16 => build::<i16>(
+            &device,
+            config,
+            commands,
+            stop,
+            failed,
+            telemetry,
+            first_channel,
+        )?,
+        SampleFormat::I32 => build::<i32>(
+            &device,
+            config,
+            commands,
+            stop,
+            failed,
+            telemetry,
+            first_channel,
+        )?,
+        SampleFormat::U16 => build::<u16>(
+            &device,
+            config,
+            commands,
+            stop,
+            failed,
+            telemetry,
+            first_channel,
+        )?,
         other => return Err(format!("このサンプル形式には対応していません: {other}")),
     };
     stream.play().map_err(|e| e.to_string())?;
@@ -327,6 +375,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     stop: StopSignal,
     failed: Arc<AtomicBool>,
     telemetry: Arc<Telemetry>,
+    first_channel: usize,
 ) -> Result<cpal::Stream, String> {
     let channels = config.channels as usize;
     let mut mixer = Mixer::new(VOICES, stop.clone());
@@ -364,11 +413,12 @@ fn build<T: SizedSample + FromSample<f32>>(
                     }
                     for (frame, values) in chunk.chunks_mut(channels).zip(stereo.chunks_exact(2)) {
                         for (index, sample) in frame.iter_mut().enumerate() {
-                            *sample = T::from_sample(match index {
-                                0 => values[0],
-                                1 => values[1],
-                                _ => 0.0,
-                            });
+                            *sample = T::from_sample(crate::devices::routed_sample(
+                                index,
+                                first_channel,
+                                values[0],
+                                values[1],
+                            ));
                         }
                     }
                 }

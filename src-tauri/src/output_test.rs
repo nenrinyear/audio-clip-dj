@@ -22,7 +22,7 @@ impl OutputTest {
         }
     }
 
-    pub fn start(&self, device_id: String) -> Result<(), String> {
+    pub fn start(&self, device_id: String, first_channel: usize) -> Result<(), String> {
         let mut active = self.0.lock().map_err(|e| e.to_string())?;
         if let Some(previous) = active.take() {
             previous.store(false, Ordering::SeqCst);
@@ -31,7 +31,7 @@ impl OutputTest {
         let worker_signal = signal.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let result = open_stream(&device_id, worker_signal.clone());
+            let result = open_stream(&device_id, first_channel, worker_signal.clone());
             match result {
                 Ok(stream) => {
                     if tx.send(Ok(())).is_err() {
@@ -65,22 +65,26 @@ impl OutputTest {
     }
 }
 
-fn open_stream(id: &str, signal: Arc<AtomicBool>) -> Result<cpal::Stream, String> {
+fn open_stream(
+    id: &str,
+    first_channel: usize,
+    signal: Arc<AtomicBool>,
+) -> Result<cpal::Stream, String> {
     let id: cpal::DeviceId = id.parse().map_err(|e: cpal::Error| e.to_string())?;
     let host = cpal::host_from_id(id.host()).map_err(|e| e.to_string())?;
     let device = host.device_by_id(&id).ok_or("出力機器が見つかりません")?;
-    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let supported = crate::devices::output_config(&device, first_channel)?;
     let format = supported.sample_format();
     let config: StreamConfig = supported.into();
     if config.channels < 2 {
         return Err("ステレオ出力が必要です".into());
     }
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, config, signal)?,
-        SampleFormat::F64 => build::<f64>(&device, config, signal)?,
-        SampleFormat::I16 => build::<i16>(&device, config, signal)?,
-        SampleFormat::I32 => build::<i32>(&device, config, signal)?,
-        SampleFormat::U16 => build::<u16>(&device, config, signal)?,
+        SampleFormat::F32 => build::<f32>(&device, config, signal, first_channel)?,
+        SampleFormat::F64 => build::<f64>(&device, config, signal, first_channel)?,
+        SampleFormat::I16 => build::<i16>(&device, config, signal, first_channel)?,
+        SampleFormat::I32 => build::<i32>(&device, config, signal, first_channel)?,
+        SampleFormat::U16 => build::<u16>(&device, config, signal, first_channel)?,
         other => return Err(format!("このサンプル形式には対応していません: {other}")),
     };
     stream.play().map_err(|e| e.to_string())?;
@@ -91,6 +95,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: StreamConfig,
     signal: Arc<AtomicBool>,
+    first_channel: usize,
 ) -> Result<cpal::Stream, String> {
     let rate = config.sample_rate as usize;
     let channels = config.channels as usize;
@@ -114,7 +119,12 @@ fn build<T: SizedSample + FromSample<f32>>(
                         0.0
                     };
                     for (index, sample) in frame.iter_mut().enumerate() {
-                        *sample = T::from_sample(if index < 2 { value } else { 0.0 });
+                        *sample = T::from_sample(crate::devices::routed_sample(
+                            index,
+                            first_channel,
+                            value,
+                            value,
+                        ));
                     }
                     position = position.saturating_add(1);
                 }

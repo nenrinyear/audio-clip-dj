@@ -26,13 +26,18 @@ pub struct Performance {
     pads: Mutex<Option<PreparedPads>>,
 }
 impl Performance {
-    pub fn prepare(&self, directory: &str, device_id: String) -> Result<u32, String> {
+    pub fn prepare(
+        &self,
+        directory: &str,
+        device_id: String,
+        first_channel: usize,
+    ) -> Result<u32, String> {
         let mut pads = self.pads.lock().map_err(|e| e.to_string())?;
         *pads = None;
         self.engine.close();
         let project = storage::load(Path::new(directory))?;
         let generation = self.engine.generation();
-        let rate = self.engine.open(device_id)?;
+        let rate = self.engine.open(device_id, first_channel)?;
         let mut prepared = Vec::new();
         for page in project.pages {
             let mut row = Vec::new();
