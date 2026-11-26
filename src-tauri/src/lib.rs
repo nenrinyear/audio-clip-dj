@@ -1,6 +1,7 @@
 pub mod decode;
 pub mod devices;
 pub mod mixer;
+pub mod output_test;
 pub mod project;
 pub mod storage;
 
@@ -84,10 +85,24 @@ fn list_outputs() -> Result<Vec<devices::OutputDevice>, String> {
     devices::outputs()
 }
 
+#[tauri::command]
+fn start_output_test(
+    device_id: String,
+    state: tauri::State<'_, output_test::OutputTest>,
+) -> Result<(), String> {
+    state.start(device_id)
+}
+
+#[tauri::command]
+fn stop_output_test(state: tauri::State<'_, output_test::OutputTest>) {
+    state.stop();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(StorageLock::default())
+        .manage(output_test::OutputTest::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             create_project,
@@ -95,7 +110,9 @@ pub fn run() {
             save_project,
             import_audio,
             check_assets,
-            list_outputs
+            list_outputs,
+            start_output_test,
+            stop_output_test
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
