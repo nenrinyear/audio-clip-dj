@@ -6,6 +6,7 @@ pub mod output_test;
 pub mod performance;
 pub mod project;
 pub mod storage;
+pub mod waveform;
 
 use project::{Page, Project};
 use std::{path::Path, sync::Mutex};
@@ -80,6 +81,13 @@ fn import_audio(
 fn check_assets(directory: String, project: Project) -> Result<Vec<String>, String> {
     project.validate()?;
     Ok(storage::missing_assets(Path::new(&directory), &project))
+}
+
+#[tauri::command]
+async fn load_waveform(directory: String, asset: String) -> Result<waveform::Waveform, String> {
+    tauri::async_runtime::spawn_blocking(move || waveform::read(Path::new(&directory), &asset))
+        .await
+        .map_err(|error| format!("波形を読み取れません: {error}"))?
 }
 
 #[tauri::command]
@@ -182,6 +190,7 @@ pub fn run() {
             save_project,
             import_audio,
             check_assets,
+            load_waveform,
             list_outputs,
             start_output_test,
             stop_output_test,

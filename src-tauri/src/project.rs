@@ -62,6 +62,10 @@ pub enum RepeatAction {
     Restart,
 }
 
+pub fn valid_asset_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+}
+
 impl Project {
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
@@ -76,13 +80,7 @@ impl Project {
                 return Err("Each page needs a name and 16 pad positions".into());
             }
             for pad in page.pads.iter().flatten() {
-                if pad.name.trim().is_empty()
-                    || pad.asset.is_empty()
-                    || pad.asset.contains('/')
-                    || pad.asset.contains('\\')
-                    || pad.asset == "."
-                    || pad.asset == ".."
-                {
+                if pad.name.trim().is_empty() || !valid_asset_name(&pad.asset) {
                     return Err("Invalid pad name or asset reference".into());
                 }
                 if !pad.gain.is_finite()

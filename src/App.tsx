@@ -9,6 +9,52 @@ type PlaybackStatus = { failed: boolean; peak: number; playing: { page: number; 
 type Page = { name: string; pads: (Pad | null)[] };
 type Project = { version: number; name: string; pages: Page[] };
 
+type WaveformData = { durationSeconds: number; peaks: number[] };
+function Waveform({ directory, pad, onStart, disabled }: { directory: string; pad: Pad; onStart: (seconds: number) => void; disabled: boolean }) {
+  const [waveform, setWaveform] = useState<WaveformData | null>(null);
+  const [error, setError] = useState("");
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    let active = true;
+    setWaveform(null); setError("");
+    void invoke<WaveformData>("load_waveform", { directory, asset: pad.asset }).then(result => {
+      if (active) setWaveform(result);
+    }).catch(reason => { if (active) setError(String(reason)); });
+    return () => { active = false; };
+  }, [directory, pad.asset]);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !waveform) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    const { width, height } = canvas;
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = "#101b27"; ctx.fillRect(0, 0, width, height);
+    const start = Math.min(1, pad.startSeconds / waveform.durationSeconds) * width;
+    const end = Math.min(1, (pad.endSeconds ?? waveform.durationSeconds) / waveform.durationSeconds) * width;
+    ctx.fillStyle = "#203d4a"; ctx.fillRect(start, 0, Math.max(0, end - start), height);
+    ctx.strokeStyle = "#80bfb8"; ctx.lineWidth = 1;
+    ctx.beginPath();
+    waveform.peaks.forEach((peak, index) => {
+      const x = (index + 0.5) * width / waveform.peaks.length;
+      const amplitude = Math.max(1, peak * (height / 2 - 4));
+      ctx.moveTo(x, height / 2 - amplitude); ctx.lineTo(x, height / 2 + amplitude);
+    });
+    ctx.stroke();
+    ctx.fillStyle = "#f6cd77"; ctx.fillRect(start, 0, 2, height);
+  }, [waveform, pad.startSeconds, pad.endSeconds]);
+  if (error) return <p>波形を表示できません: {error}</p>;
+  if (!waveform) return <p>波形を読み込み中…</p>;
+  return <div className="waveform"><span>波形をクリックして開始位置を設定</span><canvas ref={canvasRef} width={600} height={110} aria-label="音声波形。開始位置は数値入力でも変更できます" onClick={event => {
+    if (disabled) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const position = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const limit = Math.min(waveform.durationSeconds, pad.endSeconds ?? waveform.durationSeconds);
+    const seconds = Math.min(position * waveform.durationSeconds, Math.max(0, limit - 0.001));
+    onStart(Math.round(seconds * 1000) / 1000);
+  }} /><small>音源の長さ {waveform.durationSeconds.toFixed(2)} 秒</small></div>;
+}
+
 function App() {
   const [directory, setDirectory] = useState("");
   const [project, setProject] = useState<Project | null>(null);
@@ -273,6 +319,7 @@ function App() {
         {draft.kind === "effect" && <label>再生中にもう一度押したとき<select value={draft.repeat ?? "ignore"} onChange={e => changeDraft({ ...draft, repeat: e.target.value as Pad["repeat"] })}><option value="ignore">再生中は無視</option><option value="restart">頭から再生し直す</option></select></label>}
         <label>キー<input value={draft.key ?? ""} maxLength={1} onChange={e => changeDraft({ ...draft, key: e.target.value || null })} /></label>
         <label>音量 {Math.round(draft.gain * 100)}%<input type="range" min="0" max="1" step="0.01" value={draft.gain} onChange={e => changeDraft({ ...draft, gain: Number(e.target.value) })} /></label>
+        <Waveform directory={directory} pad={draft} disabled={busy} onStart={startSeconds => changeDraft({ ...draft, startSeconds })} />
         <label>開始位置（秒）<input type="number" min="0" step="0.1" value={draft.startSeconds} onChange={e => changeDraft({ ...draft, startSeconds: Number(e.target.value) })} /></label>
         <label>終了位置（秒、空欄は最後まで）<input type="number" min="0" step="0.1" value={draft.endSeconds ?? ""} onChange={e => changeDraft({ ...draft, endSeconds: e.target.value === "" ? null : Number(e.target.value) })} /></label>
         <label>フェード（ミリ秒）<input type="number" min="0" value={draft.fadeMs} onChange={e => changeDraft({ ...draft, fadeMs: Number(e.target.value) })} /></label>
