@@ -7,3 +7,5 @@
 .pad.playing{background:#1d625b;border-color:#69d9c8}.master{display:flex;align-items:center;gap:8px}.master input{width:110px}meter{width:110px;height:15px}
 
 fieldset.form{border:0;padding:0;min-width:0}.save-state{font-size:12px}
+
+.modal-backdrop{position:fixed;inset:0;display:grid;place-items:center;background:#0009;z-index:5}.modal{background:#1c2634;border:1px solid #435166;border-radius:10px;padding:24px;width:min(420px,90vw)}.modal label{margin-bottom:20px}

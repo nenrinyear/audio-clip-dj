@@ -24,6 +24,7 @@ function App() {
   const saveTask = useRef<Promise<void> | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [nameDialog, setNameDialog] = useState<{ kind: "project" | "page"; folder: string; value: string } | null>(null);
   const [outputs, setOutputs] = useState<OutputDevice[]>([]);
   const [outputId, setOutputId] = useState(() => localStorage.getItem("outputDeviceId") || "");
   const [showOutputs, setShowOutputs] = useState(false);
@@ -35,6 +36,7 @@ function App() {
   const [mode, setMode] = useState<"prepare" | "running" | "stopped">("prepare");
   const generation = useRef<number | null>(null);
   const stopCount = useRef(0);
+  const monitorEpoch = useRef(0);
   const page = project?.pages[pageIndex];
   contextRef.current = { directory, page: pageIndex, selected };
 
@@ -116,6 +118,7 @@ function App() {
     });
   }
   async function leavePerformance() {
+    monitorEpoch.current += 1;
     await stopAll();
     await invoke("close_performance");
     setMode("prepare");
@@ -136,11 +139,12 @@ function App() {
   useEffect(() => {
     if (mode === "prepare") { setPlayback(null); return; }
     let active = true;
+    const epoch = monitorEpoch.current;
     const timer = window.setInterval(() => { void invoke<PlaybackStatus>("performance_status").then(status => {
-      if (!active) return;
+      if (!active || epoch !== monitorEpoch.current) return;
       setPlayback(status);
       if (status.failed) { generation.current = null; setMode("stopped"); setMessage("出力機器に異常があります。準備画面に戻り、出力先を確認してください。"); }
-    }).catch(error => { if (active) setMessage(String(error)); }); }, 150);
+    }).catch(error => { if (active && epoch === monitorEpoch.current) setMessage(String(error)); }); }, 150);
     return () => { active = false; window.clearInterval(timer); };
   }, [mode]);
 
@@ -162,9 +166,8 @@ function App() {
       await flushDraft();
       const folder = await open({ directory: true, multiple: false, title: create ? "新規プロジェクトの保存先" : "プロジェクトを開く" });
       if (!folder) return;
-      const name = create ? window.prompt("プロジェクト名", "新しい公演") : null;
-      if (create && !name?.trim()) return;
-      const next = await invoke<Project>(create ? "create_project" : "open_project", create ? { directory: folder, name: name!.trim() } : { directory: folder });
+      if (create) { setNameDialog({ kind: "project", folder, value: "新しい公演" }); return; }
+      const next = await invoke<Project>("open_project", { directory: folder });
       projectRef.current = next; setDirectory(folder); setProject(next); setPageIndex(0); setSelected(null); selectDraft(null);
       const missing = await invoke<string[]>("check_assets", { directory: folder, project: next });
       if (missing.length) setMessage(`音源が見つかりません: ${missing.join("、")}`);
@@ -213,22 +216,33 @@ function App() {
     });
   }
 
-  async function addPage() {
-    if (!project) return;
-    const name = window.prompt("ページ名", "新しいページ")?.trim();
-    if (!name) return;
+  async function submitName() {
+    if (!nameDialog?.value.trim()) return;
+    const { kind, folder, value } = nameDialog;
     await run(async () => {
-      await flushDraft();
-      const next = structuredClone(projectRef.current!);
-      next.pages.push({ name, pads: Array(16).fill(null) });
-      await persist(next); setPageIndex(next.pages.length - 1); setSelected(null); selectDraft(null);
+      if (kind === "project") {
+        const next = await invoke<Project>("create_project", { directory: folder, name: value.trim() });
+        projectRef.current = next; setDirectory(folder); setProject(next); setPageIndex(0); setSelected(null); selectDraft(null);
+      } else {
+        await flushDraft();
+        const next = structuredClone(projectRef.current!);
+        next.pages.push({ name: value.trim(), pads: Array(16).fill(null) });
+        await persist(next); setPageIndex(next.pages.length - 1); setSelected(null); selectDraft(null);
+      }
+      setNameDialog(null);
     });
   }
+  async function addPage() {
+    try { await flushDraft(); setNameDialog({ kind: "page", folder: directory, value: "新しいページ" }); }
+    catch (error) { setMessage(`保存できません: ${String(error)}`); }
+  }
+
 
   return <main>
     <header><div><h1>Audio Clip DJ</h1><span className="status">{mode === "prepare" ? "準備モード" : mode === "running" ? "リハーサル" : "全停止中"}</span></div><div className="actions"><button className="emergency" onClick={stopAll}>全停止 Esc</button><button disabled={busy || mode !== "prepare"} onClick={refreshOutputs}>出力機器</button><button disabled={busy || mode !== "prepare"} onClick={() => chooseProject(true)}>新規作成</button><button disabled={busy || mode !== "prepare"} onClick={() => chooseProject(false)}>開く</button></div></header>
     <div className="notice">リハーサル再生を実装中です。出力の切断・復帰を含む実機検証は完了していません。</div>
     {showOutputs && <section className="output-settings"><h2>出力機器</h2><p>このコンピュータで使う機器を選択します。出力の再生機能は開発中です。</p><label>出力先<select value={outputId} onChange={e => { setOutputId(e.target.value); localStorage.setItem("outputDeviceId", e.target.value); setFirstChannel(Number(localStorage.getItem(`outputChannel:${e.target.value}`) || "0")); }}><option value="">選択してください</option><option disabled value="wasapi-exclusive-unavailable">WASAPI 排他（開発中）</option>{outputId && !outputs.some(device => device.id === outputId) && <option value={outputId}>保存した機器が見つかりません</option>}{outputs.map(device => <option key={device.id} value={device.id}>{device.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : device.backend} / {device.name}</option>)}</select></label>{output && <label>会場用チャンネル<select value={firstChannel} onChange={e => { const value = Number(e.target.value); setFirstChannel(value); localStorage.setItem(`outputChannel:${outputId}`, String(value)); }}>{!Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).includes(firstChannel) && <option value={firstChannel}>保存したチャンネルが見つかりません</option>}{Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>出力 {channel + 1}–{channel + 2}</option>)}</select></label>}{outputs.filter(device => device.id === outputId).map(device => <p key={device.id}>対応形式 {device.configurations.map(config => `${config.channels}ch ${config.minSampleRate}–${config.maxSampleRate} Hz ${config.sampleFormat}`).join(" / ") || "取得できません"}</p>)}<button disabled={busy || !outputs.some(device => device.id === outputId)} onClick={() => run(async () => { await invoke("start_output_test", { deviceId: outputId, firstChannel }); setMessage(`選択した機器の出力 ${firstChannel + 1}–${firstChannel + 2} でテスト音を1秒間再生します。`); })}>テスト音を再生</button> <button onClick={() => invoke("stop_output_test")}>テスト音を停止</button> <button disabled={busy} onClick={refreshOutputs}>再検出</button> <button onClick={() => setShowOutputs(false)}>閉じる</button></section>}
+    {nameDialog && <div className="modal-backdrop"><form className="modal" onSubmit={event => { event.preventDefault(); void submitName(); }}><h2>{nameDialog.kind === "project" ? "プロジェクト名" : "ページ名"}</h2><label>名前<input autoFocus value={nameDialog.value} onChange={event => setNameDialog({ ...nameDialog, value: event.target.value })} /></label><div className="actions"><button type="submit" className="primary" disabled={busy || !nameDialog.value.trim()}>作成</button><button type="button" disabled={busy} onClick={() => setNameDialog(null)}>キャンセル</button></div></form></div>}
     {message && <div className="message" role="status">{message}</div>}
     {!project ? <section className="empty"><h2>プロジェクトを開く</h2><p>公演ごとにフォルダを作成し、音源とパッドの設定を保存します。</p><button onClick={() => chooseProject(true)} disabled={busy}>新規プロジェクト</button></section> : <>
       <div className="transport">{mode === "prepare" ? <button disabled={busy} className="primary" onClick={startPerformance}>リハーサルを開始</button> : <><button disabled={busy || mode !== "stopped"} onClick={resumePerformance}>操作を再開</button><button disabled={mode !== "running"} onClick={() => { const token = generation.current; if (token !== null) void invoke("stop_bgm", { generation: token }).catch(error => setMessage(String(error))); }}>BGM停止</button><button disabled={busy} onClick={leavePerformance}>準備画面に戻る</button></>}<span>出力先 {outputs.find(device => device.id === outputId)?.name || (outputId ? "選択済み" : "未選択")}{outputId ? ` / 出力 ${firstChannel + 1}–${firstChannel + 2}` : ""}</span>{mode !== "prepare" && <><label className="master">マスター {Math.round(master * 100)}%<input type="range" min="0" max="1" step="0.01" value={master} onChange={e => { const value = Number(e.target.value); setMaster(value); void invoke("set_master", { gain: value }).catch(error => setMessage(String(error))); }} /></label><meter min="0" max="1" value={playback?.peak ?? 0} aria-label="出力レベル" /></>}</div>
