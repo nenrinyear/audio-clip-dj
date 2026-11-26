@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "audio-clip-bootstrap",
+  "productName": "Audio Clip DJ",
   "version": "0.1.0",
-  "identifier": "com.nonon.audio-clip-bootstrap",
+  "identifier": "com.nonon.audioclipdj",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -12,9 +12,11 @@
   "app": {
     "windows": [
       {
-        "title": "audio-clip-bootstrap",
-        "width": 800,
-        "height": 600
+        "title": "Audio Clip DJ",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 650
       }
     ],
     "security": {

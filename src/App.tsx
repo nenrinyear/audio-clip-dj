@@ -1,51 +1,98 @@
 import { useState } from "react";
-import reactLogo from "./assets/react.svg";
 import { invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+type Pad = { name: string; asset: string; kind: "bgm" | "effect"; key: string | null; gain: number; startSeconds: number; endSeconds: number | null; looping: boolean; fadeMs: number; enabled: boolean };
+type Page = { name: string; pads: (Pad | null)[] };
+type Project = { version: number; name: string; pages: Page[] };
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
+function App() {
+  const [directory, setDirectory] = useState("");
+  const [project, setProject] = useState<Project | null>(null);
+  const [pageIndex, setPageIndex] = useState(0);
+  const [selected, setSelected] = useState<number | null>(null);
+  const [draft, setDraft] = useState<Pad | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const page = project?.pages[pageIndex];
+
+  async function run(action: () => Promise<void>) {
+    setBusy(true); setMessage("");
+    try { await action(); } catch (error) { setMessage(String(error)); } finally { setBusy(false); }
   }
 
-  return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
+  async function chooseProject(create: boolean) {
+    await run(async () => {
+      const folder = await open({ directory: true, multiple: false, title: create ? "新規プロジェクトの保存先" : "プロジェクトを開く" });
+      if (!folder) return;
+      const name = create ? window.prompt("プロジェクト名", "新しい公演") : null;
+      if (create && !name?.trim()) return;
+      const next = await invoke<Project>(create ? "create_project" : "open_project", create ? { directory: folder, name: name!.trim() } : { directory: folder });
+      setDirectory(folder); setProject(next); setPageIndex(0); setSelected(null); setDraft(null);
+      const missing = await invoke<string[]>("check_assets", { directory: folder, project: next });
+      if (missing.length) setMessage(`音源が見つかりません: ${missing.join("、")}`);
+    });
+  }
 
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
+  async function persist(next: Project) {
+    await invoke("save_project", { directory, project: next });
+    setProject(next);
+  }
 
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
-    </main>
-  );
+  function editPad(index: number) { setSelected(index); setDraft(page?.pads[index] ? { ...page.pads[index]! } : null); }
+
+  async function importPad() {
+    if (selected === null || !project || !page) return;
+    await run(async () => {
+      const source = await open({ multiple: false, filters: [{ name: "音声", extensions: ["wav", "mp3"] }] });
+      if (!source) return;
+      const asset = await invoke<string>("import_audio", { directory, source });
+      const name = source.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "音源";
+      setDraft({ name, asset, kind: "effect", key: null, gain: 1, startSeconds: 0, endSeconds: null, looping: false, fadeMs: 500, enabled: true });
+      setMessage("音源を取り込みました。設定を保存してください。");
+    });
+  }
+
+  async function savePad(remove = false) {
+    if (!project || selected === null || (!draft && !remove)) return;
+    await run(async () => {
+      const next: Project = structuredClone(project);
+      next.pages[pageIndex].pads[selected] = remove ? null : draft;
+      await persist(next); setDraft(remove ? null : draft); setMessage("保存しました");
+    });
+  }
+
+  async function addPage() {
+    if (!project) return;
+    const name = window.prompt("ページ名", "新しいページ")?.trim();
+    if (!name) return;
+    await run(async () => {
+      const next = structuredClone(project);
+      next.pages.push({ name, pads: Array(16).fill(null) });
+      await persist(next); setPageIndex(next.pages.length - 1); setSelected(null); setDraft(null);
+    });
+  }
+
+  return <main>
+    <header><div><h1>Audio Clip DJ</h1><span className="status">準備モード</span></div><div className="actions"><button disabled={busy} onClick={() => chooseProject(true)}>新規作成</button><button disabled={busy} onClick={() => chooseProject(false)}>開く</button></div></header>
+    <div className="notice">音声出力と本番操作は開発中です。パッドの登録と設定を保存できます。</div>
+    {message && <div className="message" role="status">{message}</div>}
+    {!project ? <section className="empty"><h2>プロジェクトを開く</h2><p>公演ごとにフォルダを作成し、音源とパッドの設定を保存します。</p><button onClick={() => chooseProject(true)} disabled={busy}>新規プロジェクト</button></section> : <>
+      <div className="toolbar"><div><strong>{project.name}</strong><small>{directory}</small></div><div className="tabs">{project.pages.map((p, i) => <button className={i === pageIndex ? "active" : ""} key={i} onClick={() => { setPageIndex(i); setSelected(null); setDraft(null); }}>{p.name}</button>)}<button disabled={busy} onClick={addPage}>＋ ページ</button></div></div>
+      <div className="workspace"><div className="grid">{page?.pads.map((pad, i) => <button key={i} className={`pad ${selected === i ? "selected" : ""} ${pad ? "filled" : ""}`} onClick={() => editPad(i)}><span>{pad?.kind === "bgm" ? "BGM" : pad ? "効果音" : "空き"}</span><strong>{pad?.name || "音源を追加"}</strong><small>{pad?.key || "キー未設定"}</small></button>)}</div>
+      <aside><h2>パッド設定</h2>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{draft && <div className="form">
+        <label>名前<input value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
+        <label>種別<select value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as Pad["kind"] })}><option value="effect">効果音</option><option value="bgm">BGM</option></select></label>
+        <label>キー<input value={draft.key ?? ""} maxLength={1} onChange={e => setDraft({ ...draft, key: e.target.value || null })} /></label>
+        <label>音量 {Math.round(draft.gain * 100)}%<input type="range" min="0" max="1" step="0.01" value={draft.gain} onChange={e => setDraft({ ...draft, gain: Number(e.target.value) })} /></label>
+        <label>開始位置（秒）<input type="number" min="0" step="0.1" value={draft.startSeconds} onChange={e => setDraft({ ...draft, startSeconds: Number(e.target.value) })} /></label>
+        <label>終了位置（秒、空欄は最後まで）<input type="number" min="0" step="0.1" value={draft.endSeconds ?? ""} onChange={e => setDraft({ ...draft, endSeconds: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+        <label>フェード（ミリ秒）<input type="number" min="0" value={draft.fadeMs} onChange={e => setDraft({ ...draft, fadeMs: Number(e.target.value) })} /></label>
+        <label className="check"><input type="checkbox" checked={draft.looping} onChange={e => setDraft({ ...draft, looping: e.target.checked })} />ループ</label>
+        <label className="check"><input type="checkbox" checked={draft.enabled} onChange={e => setDraft({ ...draft, enabled: e.target.checked })} />有効</label>
+        <div className="actions"><button className="primary" disabled={busy} onClick={() => savePad()}>保存</button><button disabled={busy} onClick={() => savePad(true)}>パッドを消去</button></div>
+      </div>}</>}</aside></div></>}
+  </main>;
 }
-
 export default App;
