@@ -15,6 +15,13 @@ function App() {
   const [pageIndex, setPageIndex] = useState(0);
   const [selected, setSelected] = useState<number | null>(null);
   const [draft, setDraft] = useState<Pad | null>(null);
+  const [saveState, setSaveState] = useState<"saved" | "pending" | "saving" | "error">("saved");
+  const revision = useRef(0);
+  const savedRevision = useRef(0);
+  const draftRef = useRef<Pad | null>(null);
+  const projectRef = useRef<Project | null>(null);
+  const contextRef = useRef({ directory: "", page: 0, selected: null as number | null });
+  const saveTask = useRef<Promise<void> | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [outputs, setOutputs] = useState<OutputDevice[]>([]);
@@ -29,6 +36,50 @@ function App() {
   const generation = useRef<number | null>(null);
   const stopCount = useRef(0);
   const page = project?.pages[pageIndex];
+  contextRef.current = { directory, page: pageIndex, selected };
+
+  function changeDraft(value: Pad) {
+    draftRef.current = value;
+    setDraft(value);
+    revision.current += 1;
+    setSaveState("pending");
+  }
+  function selectDraft(value: Pad | null) {
+    draftRef.current = value;
+    setDraft(value);
+    revision.current = 0;
+    savedRevision.current = 0;
+    setSaveState("saved");
+  }
+  function flushDraft(): Promise<void> {
+    if (saveTask.current) return saveTask.current;
+    const task = (async () => {
+      while (savedRevision.current < revision.current) {
+        const version = revision.current;
+        const currentDraft = draftRef.current;
+        const context = contextRef.current;
+        const currentProject = projectRef.current;
+        if (!currentDraft || !currentProject || context.selected === null) throw new Error("保存対象が見つかりません");
+        const next = structuredClone(currentProject);
+        next.pages[context.page].pads[context.selected] = structuredClone(currentDraft);
+        setSaveState("saving");
+        try { await invoke("save_project", { directory: context.directory, project: next }); }
+        catch (error) { setSaveState("error"); throw error; }
+        projectRef.current = next;
+        setProject(next);
+        savedRevision.current = version;
+      }
+      setSaveState("saved");
+    })();
+    saveTask.current = task;
+    void task.finally(() => { if (saveTask.current === task) saveTask.current = null; }).catch(() => {});
+    return task;
+  }
+  useEffect(() => {
+    if (saveState !== "pending") return;
+    const timer = window.setTimeout(() => { void flushDraft().catch(error => setMessage(`自動保存できません: ${String(error)}`)); }, 600);
+    return () => window.clearTimeout(timer);
+  }, [draft, saveState]);
 
   async function stopAll() {
     stopCount.current += 1;
@@ -45,6 +96,7 @@ function App() {
   async function startPerformance() {
     if (!outputId) { setMessage("出力機器を選択してください。"); return; }
     await run(async () => {
+      await flushDraft();
       setShowOutputs(false);
       const initialStopCount = stopCount.current;
       await invoke("prepare_performance", { directory, deviceId: outputId, firstChannel });
@@ -107,12 +159,13 @@ function App() {
 
   async function chooseProject(create: boolean) {
     await run(async () => {
+      await flushDraft();
       const folder = await open({ directory: true, multiple: false, title: create ? "新規プロジェクトの保存先" : "プロジェクトを開く" });
       if (!folder) return;
       const name = create ? window.prompt("プロジェクト名", "新しい公演") : null;
       if (create && !name?.trim()) return;
       const next = await invoke<Project>(create ? "create_project" : "open_project", create ? { directory: folder, name: name!.trim() } : { directory: folder });
-      setDirectory(folder); setProject(next); setPageIndex(0); setSelected(null); setDraft(null);
+      projectRef.current = next; setDirectory(folder); setProject(next); setPageIndex(0); setSelected(null); selectDraft(null);
       const missing = await invoke<string[]>("check_assets", { directory: folder, project: next });
       if (missing.length) setMessage(`音源が見つかりません: ${missing.join("、")}`);
     });
@@ -120,29 +173,43 @@ function App() {
 
   async function persist(next: Project) {
     await invoke("save_project", { directory, project: next });
+    projectRef.current = next;
     setProject(next);
   }
 
-  function editPad(index: number) { setSelected(index); setDraft(page?.pads[index] ? { ...page.pads[index]! } : null); }
+  async function editPad(index: number) {
+    try { await flushDraft(); setSelected(index); selectDraft(page?.pads[index] ? { ...page.pads[index]! } : null); }
+    catch (error) { setMessage(`保存できません: ${String(error)}`); }
+  }
+  async function selectPage(index: number) {
+    try { await flushDraft(); setPageIndex(index); setSelected(null); selectDraft(null); }
+    catch (error) { setMessage(`保存できません: ${String(error)}`); }
+  }
 
   async function importPad() {
     if (selected === null || !project || !page) return;
     await run(async () => {
+      await flushDraft();
       const source = await open({ multiple: false, filters: [{ name: "音声", extensions: ["wav", "mp3"] }] });
       if (!source) return;
       const asset = await invoke<string>("import_audio", { directory, source });
       const name = source.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "音源";
-      setDraft({ name, asset, kind: "effect", key: null, gain: 1, startSeconds: 0, endSeconds: null, looping: false, fadeMs: 500, enabled: true });
-      setMessage("音源を取り込みました。設定を保存してください。");
+      changeDraft({ name, asset, kind: "effect", key: null, gain: 1, startSeconds: 0, endSeconds: null, looping: false, fadeMs: 500, enabled: true });
+      setMessage("音源を取り込みました。");
     });
   }
 
   async function savePad(remove = false) {
-    if (!project || selected === null || (!draft && !remove)) return;
+    if (!projectRef.current || selected === null) return;
     await run(async () => {
-      const next: Project = structuredClone(project);
-      next.pages[pageIndex].pads[selected] = remove ? null : draft;
-      await persist(next); setDraft(remove ? null : draft); setMessage("保存しました");
+      await flushDraft();
+      if (remove && projectRef.current) {
+        const next = structuredClone(projectRef.current);
+        next.pages[pageIndex].pads[selected] = null;
+        await persist(next);
+        selectDraft(null);
+      }
+      setMessage("保存しました");
     });
   }
 
@@ -151,9 +218,10 @@ function App() {
     const name = window.prompt("ページ名", "新しいページ")?.trim();
     if (!name) return;
     await run(async () => {
-      const next = structuredClone(project);
+      await flushDraft();
+      const next = structuredClone(projectRef.current!);
       next.pages.push({ name, pads: Array(16).fill(null) });
-      await persist(next); setPageIndex(next.pages.length - 1); setSelected(null); setDraft(null);
+      await persist(next); setPageIndex(next.pages.length - 1); setSelected(null); selectDraft(null);
     });
   }
 
@@ -164,20 +232,20 @@ function App() {
     {message && <div className="message" role="status">{message}</div>}
     {!project ? <section className="empty"><h2>プロジェクトを開く</h2><p>公演ごとにフォルダを作成し、音源とパッドの設定を保存します。</p><button onClick={() => chooseProject(true)} disabled={busy}>新規プロジェクト</button></section> : <>
       <div className="transport">{mode === "prepare" ? <button disabled={busy} className="primary" onClick={startPerformance}>リハーサルを開始</button> : <><button disabled={busy || mode !== "stopped"} onClick={resumePerformance}>操作を再開</button><button disabled={mode !== "running"} onClick={() => { const token = generation.current; if (token !== null) void invoke("stop_bgm", { generation: token }).catch(error => setMessage(String(error))); }}>BGM停止</button><button disabled={busy} onClick={leavePerformance}>準備画面に戻る</button></>}<span>出力先 {outputs.find(device => device.id === outputId)?.name || (outputId ? "選択済み" : "未選択")}{outputId ? ` / 出力 ${firstChannel + 1}–${firstChannel + 2}` : ""}</span>{mode !== "prepare" && <><label className="master">マスター {Math.round(master * 100)}%<input type="range" min="0" max="1" step="0.01" value={master} onChange={e => { const value = Number(e.target.value); setMaster(value); void invoke("set_master", { gain: value }).catch(error => setMessage(String(error))); }} /></label><meter min="0" max="1" value={playback?.peak ?? 0} aria-label="出力レベル" /></>}</div>
-      <div className="toolbar"><div><strong>{project.name}</strong><small>{directory}</small></div><div className="tabs">{project.pages.map((p, i) => <button className={i === pageIndex ? "active" : ""} key={i} onClick={() => { setPageIndex(i); setSelected(null); setDraft(null); }}>{p.name}</button>)}<button disabled={busy || mode !== "prepare"} onClick={addPage}>＋ ページ</button></div></div>
-      <div className="workspace"><div className="grid">{page?.pads.map((pad, i) => <button key={i} className={`pad ${selected === i ? "selected" : ""} ${pad ? "filled" : ""} ${mode === "running" && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i) ? "playing" : ""}`} onClick={() => mode === "prepare" ? editPad(i) : void playPad(pageIndex, i)} disabled={mode === "stopped" || (mode === "running" && !pad?.enabled)}><span>{mode === "running" && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i) ? "再生中" : pad?.kind === "bgm" ? "BGM" : pad ? "効果音" : "空き"}</span><strong>{pad?.name || "音源を追加"}</strong><small>{pad?.key || "キー未設定"}</small></button>)}</div>
-      <aside><h2>{mode === "prepare" ? "パッド設定" : "再生操作"}</h2>{mode !== "prepare" ? <><p>パッドまたは割り当てたキーで再生します。Escで全停止します。</p><h3>再生中のBGM</h3>{playback?.playing.filter(voice => voice.bgm).map(voice => <p key={`${voice.page}-${voice.pad}`}><strong>{voice.name}</strong><br />{voice.looping ? "ループ · " : "残り "}{Math.ceil(voice.remainingSeconds)} 秒</p>)}{!playback?.playing.some(voice => voice.bgm) && <p>再生なし</p>}</> : <>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{draft && <div className="form">
-        <label>名前<input value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
-        <label>種別<select value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as Pad["kind"] })}><option value="effect">効果音</option><option value="bgm">BGM</option></select></label>
-        <label>キー<input value={draft.key ?? ""} maxLength={1} onChange={e => setDraft({ ...draft, key: e.target.value || null })} /></label>
-        <label>音量 {Math.round(draft.gain * 100)}%<input type="range" min="0" max="1" step="0.01" value={draft.gain} onChange={e => setDraft({ ...draft, gain: Number(e.target.value) })} /></label>
-        <label>開始位置（秒）<input type="number" min="0" step="0.1" value={draft.startSeconds} onChange={e => setDraft({ ...draft, startSeconds: Number(e.target.value) })} /></label>
-        <label>終了位置（秒、空欄は最後まで）<input type="number" min="0" step="0.1" value={draft.endSeconds ?? ""} onChange={e => setDraft({ ...draft, endSeconds: e.target.value === "" ? null : Number(e.target.value) })} /></label>
-        <label>フェード（ミリ秒）<input type="number" min="0" value={draft.fadeMs} onChange={e => setDraft({ ...draft, fadeMs: Number(e.target.value) })} /></label>
-        <label className="check"><input type="checkbox" checked={draft.looping} onChange={e => setDraft({ ...draft, looping: e.target.checked })} />ループ</label>
-        <label className="check"><input type="checkbox" checked={draft.enabled} onChange={e => setDraft({ ...draft, enabled: e.target.checked })} />有効</label>
-        <div className="actions"><button className="primary" disabled={busy} onClick={() => savePad()}>保存</button><button disabled={busy} onClick={() => savePad(true)}>パッドを消去</button></div>
-      </div>}</>}</>}</aside></div></>}
+      <div className="toolbar"><div><strong>{project.name}</strong><small>{directory}</small></div><div className="tabs">{project.pages.map((p, i) => <button disabled={busy} className={i === pageIndex ? "active" : ""} key={i} onClick={() => void selectPage(i)}>{p.name}</button>)}<button disabled={busy || mode !== "prepare"} onClick={addPage}>＋ ページ</button></div></div>
+      <div className="workspace"><div className="grid">{page?.pads.map((pad, i) => <button key={i} className={`pad ${selected === i ? "selected" : ""} ${pad ? "filled" : ""} ${mode === "running" && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i) ? "playing" : ""}`} onClick={() => mode === "prepare" ? void editPad(i) : void playPad(pageIndex, i)} disabled={busy || mode === "stopped" || (mode === "running" && !pad?.enabled)}><span>{mode === "running" && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i) ? "再生中" : pad?.kind === "bgm" ? "BGM" : pad ? "効果音" : "空き"}</span><strong>{pad?.name || "音源を追加"}</strong><small>{pad?.key || "キー未設定"}</small></button>)}</div>
+      <aside><h2>{mode === "prepare" ? "パッド設定" : "再生操作"}</h2>{mode !== "prepare" ? <><p>パッドまたは割り当てたキーで再生します。Escで全停止します。</p><h3>再生中のBGM</h3>{playback?.playing.filter(voice => voice.bgm).map(voice => <p key={`${voice.page}-${voice.pad}`}><strong>{voice.name}</strong><br />{voice.looping ? "ループ · " : "残り "}{Math.ceil(voice.remainingSeconds)} 秒</p>)}{!playback?.playing.some(voice => voice.bgm) && <p>再生なし</p>}</> : <>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{draft && <fieldset disabled={busy} className="form">
+        <label>名前<input value={draft.name} onChange={e => changeDraft({ ...draft, name: e.target.value })} /></label>
+        <label>種別<select value={draft.kind} onChange={e => changeDraft({ ...draft, kind: e.target.value as Pad["kind"] })}><option value="effect">効果音</option><option value="bgm">BGM</option></select></label>
+        <label>キー<input value={draft.key ?? ""} maxLength={1} onChange={e => changeDraft({ ...draft, key: e.target.value || null })} /></label>
+        <label>音量 {Math.round(draft.gain * 100)}%<input type="range" min="0" max="1" step="0.01" value={draft.gain} onChange={e => changeDraft({ ...draft, gain: Number(e.target.value) })} /></label>
+        <label>開始位置（秒）<input type="number" min="0" step="0.1" value={draft.startSeconds} onChange={e => changeDraft({ ...draft, startSeconds: Number(e.target.value) })} /></label>
+        <label>終了位置（秒、空欄は最後まで）<input type="number" min="0" step="0.1" value={draft.endSeconds ?? ""} onChange={e => changeDraft({ ...draft, endSeconds: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+        <label>フェード（ミリ秒）<input type="number" min="0" value={draft.fadeMs} onChange={e => changeDraft({ ...draft, fadeMs: Number(e.target.value) })} /></label>
+        <label className="check"><input type="checkbox" checked={draft.looping} onChange={e => changeDraft({ ...draft, looping: e.target.checked })} />ループ</label>
+        <label className="check"><input type="checkbox" checked={draft.enabled} onChange={e => changeDraft({ ...draft, enabled: e.target.checked })} />有効</label>
+        <p className="save-state" role="status">{saveState === "saved" ? "保存済み" : saveState === "pending" ? "変更を保存待ち" : saveState === "saving" ? "保存中" : "保存に失敗しました。設定を修正して再試行してください"}</p><div className="actions"><button className="primary" disabled={busy} onClick={() => savePad()}>今すぐ保存</button><button disabled={busy} onClick={() => savePad(true)}>パッドを消去</button></div>
+      </fieldset>}</>}</>}</aside></div></>}
   </main>;
 }
 export default App;
