@@ -22,6 +22,8 @@ pub struct Pad {
     pub name: String,
     pub asset: String,
     pub kind: PadKind,
+    #[serde(default)]
+    pub color: PadColor,
     pub key: Option<String>,
     pub gain: f32,
     pub start_seconds: f64,
@@ -38,6 +40,18 @@ pub struct Pad {
 pub enum PadKind {
     Bgm,
     Effect,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PadColor {
+    #[default]
+    Neutral,
+    Blue,
+    Green,
+    Amber,
+    Red,
+    Purple,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -101,5 +115,6 @@ mod tests {
         let json = r#"{"name":"cue","asset":"cue.wav","kind":"effect","key":null,"gain":1.0,"startSeconds":0.0,"endSeconds":null,"looping":false,"fadeMs":500,"enabled":true}"#;
         let pad: Pad = serde_json::from_str(json).unwrap();
         assert!(matches!(pad.repeat, RepeatAction::Ignore));
+        assert!(matches!(pad.color, PadColor::Neutral));
     }
 }

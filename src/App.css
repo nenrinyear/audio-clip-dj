@@ -11,3 +11,5 @@ fieldset.form{border:0;padding:0;min-width:0}.save-state{font-size:12px}
 .modal-backdrop{position:fixed;inset:0;display:grid;place-items:center;background:#0009;z-index:5}.modal{background:#1c2634;border:1px solid #435166;border-radius:10px;padding:24px;width:min(420px,90vw)}.modal label{margin-bottom:20px}
 
 .message{white-space:pre-wrap}
+
+.pad.filled[data-color="blue"]{border-left:5px solid #6aaafa}.pad.filled[data-color="green"]{border-left:5px solid #6bd2a2}.pad.filled[data-color="amber"]{border-left:5px solid #f1bc5b}.pad.filled[data-color="red"]{border-left:5px solid #fa8589}.pad.filled[data-color="purple"]{border-left:5px solid #bc9bf0}
