@@ -1,10 +1,9 @@
-//! Audio mixing primitives. All clip preparation happens before a voice reaches the mixer.
+//! Fixed-capacity stereo mixer. Clips are decoded before reaching the audio thread.
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 
-/// A fully decoded, interleaved stereo clip at the output sample rate.
 #[derive(Clone)]
 pub struct Clip {
     pub samples: Arc<[f32]>,
@@ -12,15 +11,68 @@ pub struct Clip {
 
 pub struct Voice {
     pub clip: Clip,
+    pub id: usize,
     pub position: usize,
+    pub start: usize,
+    pub end: usize,
     pub gain: f32,
     pub looping: bool,
+    pub bgm: bool,
+    pub fade_frames: usize,
+    level: f32,
+    target: f32,
+    step: f32,
+}
+impl Voice {
+    pub fn new(
+        clip: Clip,
+        id: usize,
+        start: usize,
+        end: usize,
+        gain: f32,
+        looping: bool,
+        bgm: bool,
+        fade_frames: usize,
+    ) -> Self {
+        Self {
+            clip,
+            id,
+            position: start,
+            start,
+            end,
+            gain,
+            looping,
+            bgm,
+            fade_frames,
+            level: 1.0,
+            target: 1.0,
+            step: 0.0,
+        }
+    }
+    fn fade_to(&mut self, target: f32, frames: usize) {
+        self.target = target;
+        if frames == 0 {
+            self.level = target;
+            self.step = 0.0;
+        } else {
+            self.step = (target - self.level) / frames as f32;
+        }
+    }
+    fn advance_fade(&mut self) {
+        if self.step > 0.0 {
+            self.level = (self.level + self.step).min(self.target);
+        }
+        if self.step < 0.0 {
+            self.level = (self.level + self.step).max(self.target);
+        }
+        if self.level == self.target {
+            self.step = 0.0;
+        }
+    }
 }
 
-/// An emergency stop is visible to the audio thread even when its command queue is full.
 #[derive(Clone, Default)]
 pub struct StopSignal(Arc<AtomicU64>);
-
 impl StopSignal {
     pub fn stop(&self) {
         self.0.fetch_add(1, Ordering::SeqCst);
@@ -37,7 +89,6 @@ pub struct Mixer {
     master: f32,
     armed: bool,
 }
-
 impl Mixer {
     pub fn new(capacity: usize, stop: StopSignal) -> Self {
         let generation = stop.generation();
@@ -49,31 +100,54 @@ impl Mixer {
             armed: false,
         }
     }
-
-    /// Reject stale commands and invalid stereo buffers before they can reach the callback.
-    pub fn play(&mut self, voice: Voice, generation: u64) -> Result<(), &'static str> {
+    pub fn play(&mut self, mut voice: Voice, generation: u64) -> Result<(), &'static str> {
         if !self.armed || self.stop.generation() != generation || self.generation != generation {
             return Err("playback stopped");
         }
-        if voice.clip.samples.is_empty()
-            || voice.clip.samples.len() % 2 != 0
-            || voice.position % 2 != 0
-            || voice.position >= voice.clip.samples.len()
+        if voice.start % 2 != 0
+            || voice.end % 2 != 0
+            || voice.start >= voice.end
+            || voice.end > voice.clip.samples.len()
+            || voice.position != voice.start
             || !voice.gain.is_finite()
-            || voice.gain < 0.0
+            || !(0.0..=1.0).contains(&voice.gain)
         {
             return Err("invalid clip");
         }
+        if self.voices.iter().flatten().any(|v| v.id == voice.id) {
+            return Err("already playing");
+        }
+        if voice.bgm && self.voices.iter().flatten().any(|v| v.bgm && v.step != 0.0) {
+            return Err("BGM transition in progress");
+        }
         let slot = self
             .voices
-            .iter_mut()
-            .find(|slot| slot.is_none())
+            .iter()
+            .position(Option::is_none)
             .ok_or("voice limit reached")?;
-        *slot = Some(voice);
+        if voice.bgm {
+            let has_bgm = self.voices.iter().flatten().any(|v| v.bgm);
+            if has_bgm {
+                for current in self.voices.iter_mut().flatten().filter(|v| v.bgm) {
+                    current.fade_to(0.0, voice.fade_frames);
+                }
+                if voice.fade_frames > 0 {
+                    voice.level = 0.0;
+                    voice.fade_to(1.0, voice.fade_frames);
+                }
+            }
+        }
+        self.voices[slot] = Some(voice);
         Ok(())
     }
-
-    /// Resume only after the callback has observed the latest stop generation.
+    pub fn stop_bgm(&mut self, frames: usize, generation: u64) {
+        if !self.armed || generation != self.generation || generation != self.stop.generation() {
+            return;
+        }
+        for voice in self.voices.iter_mut().flatten().filter(|v| v.bgm) {
+            voice.fade_to(0.0, frames);
+        }
+    }
     pub fn resume(&mut self, generation: u64) -> Result<(), &'static str> {
         if self.stop.generation() != generation || self.generation != generation {
             return Err("stop is still pending");
@@ -81,7 +155,6 @@ impl Mixer {
         self.armed = true;
         Ok(())
     }
-
     pub fn set_master(&mut self, gain: f32) -> Result<(), &'static str> {
         if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
             return Err("invalid master gain");
@@ -89,7 +162,6 @@ impl Mixer {
         self.master = gain;
         Ok(())
     }
-
     pub fn render(&mut self, output: &mut [f32]) {
         output.fill(0.0);
         let generation = self.stop.generation();
@@ -101,23 +173,30 @@ impl Mixer {
         }
         for slot in &mut self.voices {
             if let Some(voice) = slot {
-                for sample in output.iter_mut() {
-                    if voice.position == voice.clip.samples.len() {
+                for frame in output.chunks_exact_mut(2) {
+                    if voice.level == 0.0 && voice.target == 0.0 {
+                        break;
+                    }
+                    if voice.position == voice.end {
                         if voice.looping {
-                            voice.position = 0;
+                            voice.position = voice.start;
                         } else {
                             break;
                         }
                     }
-                    *sample += voice.clip.samples[voice.position] * voice.gain * self.master;
-                    voice.position += 1;
+                    let gain = voice.gain * voice.level * self.master;
+                    frame[0] += voice.clip.samples[voice.position] * gain;
+                    frame[1] += voice.clip.samples[voice.position + 1] * gain;
+                    voice.position += 2;
+                    voice.advance_fade();
                 }
-                if !voice.looping && voice.position == voice.clip.samples.len() {
+                if (!voice.looping && voice.position == voice.end)
+                    || (voice.level == 0.0 && voice.target == 0.0)
+                {
                     *slot = None;
                 }
             }
         }
-        // Hard limiting guarantees that summed samples remain in the output range.
         for sample in output {
             *sample = sample.clamp(-1.0, 1.0);
         }
@@ -127,26 +206,41 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn voice() -> Voice {
-        Voice {
-            clip: Clip {
+    fn voice(id: usize, bgm: bool, looping: bool, fade: usize) -> Voice {
+        Voice::new(
+            Clip {
                 samples: Arc::from([0.5, -0.5, 0.25, -0.25]),
             },
-            position: 0,
-            gain: 1.0,
-            looping: false,
-        }
+            id,
+            0,
+            4,
+            1.0,
+            looping,
+            bgm,
+            fade,
+        )
     }
     #[test]
     fn mixes_and_releases_finished_voices() {
         let stop = StopSignal::default();
         let mut mixer = Mixer::new(1, stop.clone());
         mixer.resume(stop.generation()).unwrap();
-        mixer.play(voice(), stop.generation()).unwrap();
+        mixer
+            .play(voice(1, false, false, 0), stop.generation())
+            .unwrap();
+        assert!(
+            mixer
+                .play(voice(1, false, false, 0), stop.generation())
+                .is_err()
+        );
         let mut out = [0.0; 6];
         mixer.render(&mut out);
         assert_eq!(out, [0.5, -0.5, 0.25, -0.25, 0.0, 0.0]);
-        assert!(mixer.play(voice(), stop.generation()).is_ok());
+        assert!(
+            mixer
+                .play(voice(1, false, false, 0), stop.generation())
+                .is_ok()
+        );
     }
     #[test]
     fn stop_rejects_old_commands_and_silences_voices() {
@@ -154,15 +248,39 @@ mod tests {
         let mut mixer = Mixer::new(2, stop.clone());
         let old = stop.generation();
         mixer.resume(old).unwrap();
-        mixer.play(voice(), old).unwrap();
+        mixer.play(voice(1, false, true, 0), old).unwrap();
         stop.stop();
-        assert!(mixer.play(voice(), old).is_err());
+        assert!(mixer.play(voice(2, false, false, 0), old).is_err());
         let mut out = [1.0; 4];
         mixer.render(&mut out);
         assert_eq!(out, [0.0; 4]);
-        assert!(mixer.play(voice(), old).is_err());
-        assert!(mixer.play(voice(), stop.generation()).is_err());
+        assert!(
+            mixer
+                .play(voice(2, false, false, 0), stop.generation())
+                .is_err()
+        );
         mixer.resume(stop.generation()).unwrap();
-        assert!(mixer.play(voice(), stop.generation()).is_ok());
+        assert!(
+            mixer
+                .play(voice(2, false, false, 0), stop.generation())
+                .is_ok()
+        );
+    }
+    #[test]
+    fn bgm_crossfade_and_stop_leave_effects_playing() {
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(4, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        mixer.play(voice(1, true, true, 2), generation).unwrap();
+        mixer.play(voice(2, true, true, 2), generation).unwrap();
+        assert!(mixer.play(voice(3, true, true, 2), generation).is_err());
+        mixer.play(voice(4, false, true, 0), generation).unwrap();
+        let mut out = [0.0; 4];
+        mixer.render(&mut out);
+        assert_eq!(out, [1.0, -1.0, 0.5, -0.5]);
+        mixer.stop_bgm(0, generation);
+        mixer.render(&mut out);
+        assert_eq!(out, [0.5, -0.5, 0.25, -0.25]);
     }
 }

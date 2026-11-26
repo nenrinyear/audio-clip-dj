@@ -2,6 +2,7 @@
 use crate::{
     decode,
     mixer::{Clip, Mixer, StopSignal, Voice},
+    project::{Pad, PadKind},
 };
 use cpal::{
     FromSample, SampleFormat, SizedSample, StreamConfig,
@@ -25,6 +26,7 @@ const QUEUE: usize = 128;
 enum Command {
     Resume(u64),
     Play(Voice, u64),
+    StopBgm(usize, u64),
 }
 struct Session {
     commands: Producer<Command>,
@@ -121,32 +123,61 @@ impl Engine {
             .push(Command::Resume(session.stop.generation()))
             .map_err(|_| "操作が混み合っています".to_string())
     }
-    pub fn play(&self, index: usize, gain: f32, looping: bool) -> Result<(), String> {
+    pub fn play(&self, index: usize, pad: &Pad) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
         if session.failed.load(Ordering::SeqCst) {
             return Err("出力機器に異常があります".into());
         }
-        if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
-            return Err("音量が不正です".into());
+        if !pad.enabled
+            || !pad.gain.is_finite()
+            || !(0.0..=1.0).contains(&pad.gain)
+            || !pad.start_seconds.is_finite()
+            || pad.start_seconds < 0.0
+        {
+            return Err("パッド設定が不正です".into());
         }
         let clip = session
             .clips
             .get(index)
             .ok_or("音源が準備されていません")?
             .clone();
+        let total_frames = clip.samples.len() / 2;
+        let start_frames = (pad.start_seconds * session.rate as f64).floor() as usize;
+        let end_frames = match pad.end_seconds {
+            Some(end) if end.is_finite() && end >= 0.0 => {
+                (end * session.rate as f64).floor() as usize
+            }
+            Some(_) => return Err("終了位置が不正です".into()),
+            None => total_frames,
+        };
+        if start_frames >= end_frames || end_frames > total_frames {
+            return Err("再生範囲が音源の長さを超えています".into());
+        }
+        let fade_frames = (u64::from(pad.fade_ms) * u64::from(session.rate) / 1000) as usize;
         let generation = session.stop.generation();
+        let voice = Voice::new(
+            clip,
+            index,
+            start_frames * 2,
+            end_frames * 2,
+            pad.gain,
+            pad.looping,
+            matches!(pad.kind, PadKind::Bgm),
+            fade_frames,
+        );
         session
             .commands
-            .push(Command::Play(
-                Voice {
-                    clip,
-                    position: 0,
-                    gain,
-                    looping,
-                },
-                generation,
-            ))
+            .push(Command::Play(voice, generation))
+            .map_err(|_| "操作が混み合っています".into())
+    }
+    pub fn stop_bgm(&self, fade_ms: u32) -> Result<(), String> {
+        let mut guard = self.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_mut().ok_or("出力が開始されていません")?;
+        let frames = (u64::from(fade_ms) * u64::from(session.rate) / 1000) as usize;
+        session
+            .commands
+            .push(Command::StopBgm(frames, session.stop.generation()))
             .map_err(|_| "操作が混み合っています".into())
     }
     pub fn stop(&self) {
@@ -212,6 +243,7 @@ fn build<T: SizedSample + FromSample<f32>>(
                         Command::Play(voice, generation) => {
                             let _ = mixer.play(voice, generation);
                         }
+                        Command::StopBgm(frames, generation) => mixer.stop_bgm(frames, generation),
                     }
                 }
                 let mut buffer = [0.0f32; 512];
