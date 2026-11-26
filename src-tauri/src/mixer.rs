@@ -35,6 +35,7 @@ pub struct Mixer {
     stop: StopSignal,
     generation: u64,
     master: f32,
+    armed: bool,
 }
 
 impl Mixer {
@@ -45,12 +46,13 @@ impl Mixer {
             stop,
             generation,
             master: 1.0,
+            armed: false,
         }
     }
 
     /// Reject stale commands and invalid stereo buffers before they can reach the callback.
     pub fn play(&mut self, voice: Voice, generation: u64) -> Result<(), &'static str> {
-        if self.stop.generation() != generation || self.generation != generation {
+        if !self.armed || self.stop.generation() != generation || self.generation != generation {
             return Err("playback stopped");
         }
         if voice.clip.samples.is_empty()
@@ -71,6 +73,15 @@ impl Mixer {
         Ok(())
     }
 
+    /// Resume only after the callback has observed the latest stop generation.
+    pub fn resume(&mut self, generation: u64) -> Result<(), &'static str> {
+        if self.stop.generation() != generation || self.generation != generation {
+            return Err("stop is still pending");
+        }
+        self.armed = true;
+        Ok(())
+    }
+
     pub fn set_master(&mut self, gain: f32) -> Result<(), &'static str> {
         if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
             return Err("invalid master gain");
@@ -85,6 +96,7 @@ impl Mixer {
         if generation != self.generation {
             self.voices.iter_mut().for_each(|voice| *voice = None);
             self.generation = generation;
+            self.armed = false;
             return;
         }
         for slot in &mut self.voices {
@@ -129,6 +141,7 @@ mod tests {
     fn mixes_and_releases_finished_voices() {
         let stop = StopSignal::default();
         let mut mixer = Mixer::new(1, stop.clone());
+        mixer.resume(stop.generation()).unwrap();
         mixer.play(voice(), stop.generation()).unwrap();
         let mut out = [0.0; 6];
         mixer.render(&mut out);
@@ -140,6 +153,7 @@ mod tests {
         let stop = StopSignal::default();
         let mut mixer = Mixer::new(2, stop.clone());
         let old = stop.generation();
+        mixer.resume(old).unwrap();
         mixer.play(voice(), old).unwrap();
         stop.stop();
         assert!(mixer.play(voice(), old).is_err());
@@ -147,5 +161,8 @@ mod tests {
         mixer.render(&mut out);
         assert_eq!(out, [0.0; 4]);
         assert!(mixer.play(voice(), old).is_err());
+        assert!(mixer.play(voice(), stop.generation()).is_err());
+        mixer.resume(stop.generation()).unwrap();
+        assert!(mixer.play(voice(), stop.generation()).is_ok());
     }
 }
