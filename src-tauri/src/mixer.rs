@@ -87,6 +87,8 @@ pub struct Mixer {
     stop: StopSignal,
     generation: u64,
     master: f32,
+    bgm_gain: f32,
+    effect_gain: f32,
     armed: bool,
 }
 impl Mixer {
@@ -97,6 +99,8 @@ impl Mixer {
             stop,
             generation,
             master: 1.0,
+            bgm_gain: 1.0,
+            effect_gain: 1.0,
             armed: false,
         }
     }
@@ -162,6 +166,18 @@ impl Mixer {
         self.master = gain;
         Ok(())
     }
+    pub fn set_group_gains(&mut self, bgm: f32, effect: f32) -> Result<(), &'static str> {
+        if !bgm.is_finite()
+            || !effect.is_finite()
+            || !(0.0..=1.0).contains(&bgm)
+            || !(0.0..=1.0).contains(&effect)
+        {
+            return Err("invalid group gain");
+        }
+        self.bgm_gain = bgm;
+        self.effect_gain = effect;
+        Ok(())
+    }
     pub fn active_voices(&self) -> impl Iterator<Item = (usize, usize, bool, bool)> + '_ {
         self.voices.iter().flatten().map(|voice| {
             (
@@ -194,7 +210,12 @@ impl Mixer {
                             break;
                         }
                     }
-                    let gain = voice.gain * voice.level * self.master;
+                    let group_gain = if voice.bgm {
+                        self.bgm_gain
+                    } else {
+                        self.effect_gain
+                    };
+                    let gain = voice.gain * voice.level * group_gain * self.master;
                     frame[0] += voice.clip.samples[voice.position] * gain;
                     frame[1] += voice.clip.samples[voice.position + 1] * gain;
                     voice.position += 2;
@@ -292,5 +313,20 @@ mod tests {
         mixer.stop_bgm(0, generation);
         mixer.render(&mut out);
         assert_eq!(out, [0.5, -0.5, 0.25, -0.25]);
+    }
+    #[test]
+    fn group_levels_are_independent_and_master_applies_to_both() {
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(2, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        mixer.play(voice(1, true, true, 0), generation).unwrap();
+        mixer.play(voice(2, false, true, 0), generation).unwrap();
+        mixer.set_group_gains(0.0, 0.5).unwrap();
+        mixer.set_master(0.5).unwrap();
+        let mut out = [0.0; 2];
+        mixer.render(&mut out);
+        assert_eq!(out, [0.125, -0.125]);
+        assert!(mixer.set_group_gains(f32::NAN, 1.0).is_err());
     }
 }

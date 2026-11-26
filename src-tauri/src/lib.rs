@@ -156,6 +156,15 @@ fn set_master(gain: f32, state: tauri::State<'_, performance::Performance>) -> R
 }
 
 #[tauri::command]
+fn set_group_gain(
+    bgm: bool,
+    gain: f32,
+    state: tauri::State<'_, performance::Performance>,
+) -> Result<(), String> {
+    state.set_group_gain(bgm, gain)
+}
+
+#[tauri::command]
 fn output_failed(state: tauri::State<'_, performance::Performance>) -> bool {
     state.failed()
 }
@@ -184,7 +193,8 @@ pub fn run() {
             close_performance,
             output_failed,
             performance_status,
-            set_master
+            set_master,
+            set_group_gain
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

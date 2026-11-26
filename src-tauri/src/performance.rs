@@ -88,6 +88,9 @@ impl Performance {
     pub fn set_master(&self, gain: f32) -> Result<(), String> {
         self.engine.set_master(gain)
     }
+    pub fn set_group_gain(&self, bgm: bool, gain: f32) -> Result<(), String> {
+        self.engine.set_group_gain(bgm, gain)
+    }
     pub fn status(&self) -> Result<PerformanceStatus, String> {
         let guard = self.pads.lock().map_err(|e| e.to_string())?;
         let pages = guard.as_ref().ok_or("再生の準備ができていません")?;

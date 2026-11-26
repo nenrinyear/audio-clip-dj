@@ -27,6 +27,8 @@ struct Telemetry {
     voices: [AtomicU64; VOICES],
     peak: AtomicU32,
     master: AtomicU32,
+    bgm_gain: AtomicU32,
+    effect_gain: AtomicU32,
 }
 impl Default for Telemetry {
     fn default() -> Self {
@@ -34,6 +36,8 @@ impl Default for Telemetry {
             voices: std::array::from_fn(|_| AtomicU64::new(0)),
             peak: AtomicU32::new(0),
             master: AtomicU32::new(1.0_f32.to_bits()),
+            bgm_gain: AtomicU32::new(1.0_f32.to_bits()),
+            effect_gain: AtomicU32::new(1.0_f32.to_bits()),
         }
     }
 }
@@ -249,6 +253,20 @@ impl Engine {
             .store(gain.to_bits(), Ordering::Relaxed);
         Ok(())
     }
+    pub fn set_group_gain(&self, bgm: bool, gain: f32) -> Result<(), String> {
+        if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
+            return Err("音量が不正です".into());
+        }
+        let guard = self.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_ref().ok_or("出力が開始されていません")?;
+        let target = if bgm {
+            &session.telemetry.bgm_gain
+        } else {
+            &session.telemetry.effect_gain
+        };
+        target.store(gain.to_bits(), Ordering::Relaxed);
+        Ok(())
+    }
     pub fn status(&self) -> Result<EngineStatus, String> {
         let guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_ref().ok_or("出力が開始されていません")?;
@@ -399,6 +417,10 @@ fn build<T: SizedSample + FromSample<f32>>(
                     }
                 }
                 let _ = mixer.set_master(f32::from_bits(telemetry.master.load(Ordering::Relaxed)));
+                let _ = mixer.set_group_gains(
+                    f32::from_bits(telemetry.bgm_gain.load(Ordering::Relaxed)),
+                    f32::from_bits(telemetry.effect_gain.load(Ordering::Relaxed)),
+                );
                 let mut peak = 0.0_f32;
                 let mut buffer = [0.0f32; 512];
                 for chunk in output.chunks_mut(channels * 256) {
