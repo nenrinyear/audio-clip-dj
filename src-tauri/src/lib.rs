@@ -3,6 +3,7 @@ pub mod devices;
 pub mod engine;
 pub mod mixer;
 pub mod output_test;
+pub mod performance;
 pub mod project;
 pub mod storage;
 
@@ -99,10 +100,58 @@ fn stop_output_test(state: tauri::State<'_, output_test::OutputTest>) {
     state.stop();
 }
 
+#[tauri::command]
+async fn prepare_performance(
+    directory: String,
+    device_id: String,
+    state: tauri::State<'_, performance::Performance>,
+    test: tauri::State<'_, output_test::OutputTest>,
+) -> Result<u32, String> {
+    test.stop();
+    state.prepare(&directory, device_id)
+}
+#[tauri::command]
+fn resume_performance(state: tauri::State<'_, performance::Performance>) -> Result<u64, String> {
+    state.resume()
+}
+#[tauri::command]
+fn play_pad(
+    page: usize,
+    pad: usize,
+    generation: u64,
+    state: tauri::State<'_, performance::Performance>,
+) -> Result<(), String> {
+    state.play(page, pad, generation)
+}
+#[tauri::command]
+fn stop_bgm(
+    generation: u64,
+    state: tauri::State<'_, performance::Performance>,
+) -> Result<(), String> {
+    state.stop_bgm(generation)
+}
+#[tauri::command]
+fn stop_all(
+    state: tauri::State<'_, performance::Performance>,
+    test: tauri::State<'_, output_test::OutputTest>,
+) {
+    state.stop();
+    test.stop();
+}
+#[tauri::command]
+fn close_performance(state: tauri::State<'_, performance::Performance>) {
+    state.close();
+}
+#[tauri::command]
+fn output_failed(state: tauri::State<'_, performance::Performance>) -> bool {
+    state.failed()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .manage(StorageLock::default())
+        .manage(performance::Performance::default())
         .manage(output_test::OutputTest::default())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -113,7 +162,14 @@ pub fn run() {
             check_assets,
             list_outputs,
             start_output_test,
-            stop_output_test
+            stop_output_test,
+            prepare_performance,
+            resume_performance,
+            play_pad,
+            stop_bgm,
+            stop_all,
+            close_performance,
+            output_failed
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

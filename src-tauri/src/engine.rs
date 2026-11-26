@@ -102,28 +102,40 @@ impl Engine {
         });
         Ok(rate)
     }
-    pub fn prepare(&self, path: &Path) -> Result<usize, String> {
+    pub fn prepare(&self, path: &Path, pad: &Pad) -> Result<usize, String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
         if session.failed.load(Ordering::SeqCst) {
             return Err("出力機器に異常があります".into());
         }
         let clip = decode::decode(path, session.rate)?.clip;
+        let total = clip.samples.len() / 2;
+        let start = (pad.start_seconds * session.rate as f64).floor() as usize;
+        let end = pad
+            .end_seconds
+            .map(|value| (value * session.rate as f64).floor() as usize)
+            .unwrap_or(total);
+        if start >= end || end > total {
+            return Err("再生範囲が音源の長さを超えています".into());
+        }
         session.clips.push(clip);
         Ok(session.clips.len() - 1)
     }
-    pub fn resume(&self) -> Result<(), String> {
+    pub fn resume(&self, generation: u64) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
         if session.failed.load(Ordering::SeqCst) {
             return Err("出力機器に異常があります".into());
         }
+        if session.stop.generation() != generation {
+            return Err("停止後の操作です".into());
+        }
         session
             .commands
-            .push(Command::Resume(session.stop.generation()))
+            .push(Command::Resume(generation))
             .map_err(|_| "操作が混み合っています".to_string())
     }
-    pub fn play(&self, index: usize, pad: &Pad) -> Result<(), String> {
+    pub fn play(&self, index: usize, pad: &Pad, generation: u64) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
         if session.failed.load(Ordering::SeqCst) {
@@ -155,7 +167,9 @@ impl Engine {
             return Err("再生範囲が音源の長さを超えています".into());
         }
         let fade_frames = (u64::from(pad.fade_ms) * u64::from(session.rate) / 1000) as usize;
-        let generation = session.stop.generation();
+        if session.stop.generation() != generation {
+            return Err("停止後の操作です".into());
+        }
         let voice = Voice::new(
             clip,
             index,
@@ -171,17 +185,33 @@ impl Engine {
             .push(Command::Play(voice, generation))
             .map_err(|_| "操作が混み合っています".into())
     }
-    pub fn stop_bgm(&self, fade_ms: u32) -> Result<(), String> {
+    pub fn stop_bgm(&self, fade_ms: u32, generation: u64) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
         let frames = (u64::from(fade_ms) * u64::from(session.rate) / 1000) as usize;
+        if session.stop.generation() != generation {
+            return Err("停止後の操作です".into());
+        }
         session
             .commands
-            .push(Command::StopBgm(frames, session.stop.generation()))
+            .push(Command::StopBgm(frames, generation))
             .map_err(|_| "操作が混み合っています".into())
     }
     pub fn stop(&self) {
         self.stop.stop();
+    }
+    pub fn generation(&self) -> u64 {
+        self.stop.generation()
+    }
+    pub fn failed(&self) -> bool {
+        self.session
+            .lock()
+            .map(|guard| {
+                guard
+                    .as_ref()
+                    .is_none_or(|session| session.failed.load(Ordering::SeqCst))
+            })
+            .unwrap_or(true)
     }
     pub fn close(&self) {
         if let Ok(mut guard) = self.session.lock() {

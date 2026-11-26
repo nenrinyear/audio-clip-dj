@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import "./App.css";
@@ -19,7 +19,68 @@ function App() {
   const [outputs, setOutputs] = useState<OutputDevice[]>([]);
   const [outputId, setOutputId] = useState(() => localStorage.getItem("outputDeviceId") || "");
   const [showOutputs, setShowOutputs] = useState(false);
+  const [mode, setMode] = useState<"prepare" | "running" | "stopped">("prepare");
+  const generation = useRef<number | null>(null);
+  const stopCount = useRef(0);
   const page = project?.pages[pageIndex];
+
+  async function stopAll() {
+    stopCount.current += 1;
+    generation.current = null;
+    setMode(current => current === "prepare" ? current : "stopped");
+    await invoke("stop_all").catch(error => setMessage(String(error)));
+  }
+  async function playPad(pageNumber: number, padNumber: number) {
+    const token = generation.current;
+    if (token === null) return;
+    try { await invoke("play_pad", { page: pageNumber, pad: padNumber, generation: token }); }
+    catch (error) { setMessage(String(error)); }
+  }
+  async function startPerformance() {
+    if (!outputId) { setMessage("出力機器を選択してください。"); return; }
+    await run(async () => {
+      setShowOutputs(false);
+      const initialStopCount = stopCount.current;
+      await invoke("prepare_performance", { directory, deviceId: outputId });
+      if (stopCount.current !== initialStopCount) { await invoke("close_performance"); return; }
+      const token = await invoke<number>("resume_performance");
+      if (stopCount.current !== initialStopCount) { await invoke("stop_all"); await invoke("close_performance"); return; }
+      generation.current = token; setMode("running");
+    });
+  }
+  async function resumePerformance() {
+    await run(async () => {
+      const initialStopCount = stopCount.current;
+      const token = await invoke<number>("resume_performance");
+      if (stopCount.current !== initialStopCount) { await invoke("stop_all"); return; }
+      generation.current = token; setMode("running");
+    });
+  }
+  async function leavePerformance() {
+    await stopAll();
+    await invoke("close_performance");
+    setMode("prepare");
+  }
+  useEffect(() => {
+    function handleKey(event: KeyboardEvent) {
+      if (event.key === "Escape") { event.preventDefault(); void stopAll(); return; }
+      if (mode !== "running" || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+      const target = event.target as HTMLElement | null;
+      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
+      project?.pages.forEach((currentPage, p) => currentPage.pads.forEach((pad, i) => {
+        if (pad?.enabled && pad.key?.toLowerCase() === event.key.toLowerCase()) { event.preventDefault(); void playPad(p, i); }
+      }));
+    }
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [mode, project]);
+  useEffect(() => {
+    if (mode === "prepare") return;
+    const timer = window.setInterval(() => { void invoke<boolean>("output_failed").then(failed => {
+      if (failed) { generation.current = null; setMode("stopped"); setMessage("出力機器に異常があります。準備画面に戻り、出力先を確認してください。"); }
+    }); }, 500);
+    return () => window.clearInterval(timer);
+  }, [mode]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true); setMessage("");
@@ -87,14 +148,15 @@ function App() {
   }
 
   return <main>
-    <header><div><h1>Audio Clip DJ</h1><span className="status">準備モード</span></div><div className="actions"><button disabled={busy} onClick={refreshOutputs}>出力機器</button><button disabled={busy} onClick={() => chooseProject(true)}>新規作成</button><button disabled={busy} onClick={() => chooseProject(false)}>開く</button></div></header>
-    <div className="notice">音声出力と本番操作は開発中です。パッドの登録と設定を保存できます。</div>
+    <header><div><h1>Audio Clip DJ</h1><span className="status">{mode === "prepare" ? "準備モード" : mode === "running" ? "リハーサル" : "全停止中"}</span></div><div className="actions"><button className="emergency" onClick={stopAll}>全停止 Esc</button><button disabled={busy || mode !== "prepare"} onClick={refreshOutputs}>出力機器</button><button disabled={busy || mode !== "prepare"} onClick={() => chooseProject(true)}>新規作成</button><button disabled={busy || mode !== "prepare"} onClick={() => chooseProject(false)}>開く</button></div></header>
+    <div className="notice">リハーサル再生を実装中です。出力の切断・復帰を含む実機検証は完了していません。</div>
     {showOutputs && <section className="output-settings"><h2>出力機器</h2><p>このコンピュータで使う機器を選択します。出力の再生機能は開発中です。</p><label>出力先<select value={outputId} onChange={e => { setOutputId(e.target.value); localStorage.setItem("outputDeviceId", e.target.value); }}><option value="">選択してください</option>{outputId && !outputs.some(device => device.id === outputId) && <option value={outputId}>保存した機器が見つかりません</option>}{outputs.map(device => <option key={device.id} value={device.id}>{device.backend} / {device.name}</option>)}</select></label>{outputs.filter(device => device.id === outputId).map(device => <p key={device.id}>対応形式 {device.configurations.map(config => `${config.channels}ch ${config.minSampleRate}–${config.maxSampleRate} Hz ${config.sampleFormat}`).join(" / ") || "取得できません"}</p>)}<button disabled={busy || !outputs.some(device => device.id === outputId)} onClick={() => run(async () => { await invoke("start_output_test", { deviceId: outputId }); setMessage("選択した機器の最初の2チャンネルでテスト音を1秒間再生します。"); })}>テスト音を再生</button> <button onClick={() => invoke("stop_output_test")}>テスト音を停止</button> <button disabled={busy} onClick={refreshOutputs}>再検出</button> <button onClick={() => setShowOutputs(false)}>閉じる</button></section>}
     {message && <div className="message" role="status">{message}</div>}
     {!project ? <section className="empty"><h2>プロジェクトを開く</h2><p>公演ごとにフォルダを作成し、音源とパッドの設定を保存します。</p><button onClick={() => chooseProject(true)} disabled={busy}>新規プロジェクト</button></section> : <>
-      <div className="toolbar"><div><strong>{project.name}</strong><small>{directory}</small></div><div className="tabs">{project.pages.map((p, i) => <button className={i === pageIndex ? "active" : ""} key={i} onClick={() => { setPageIndex(i); setSelected(null); setDraft(null); }}>{p.name}</button>)}<button disabled={busy} onClick={addPage}>＋ ページ</button></div></div>
-      <div className="workspace"><div className="grid">{page?.pads.map((pad, i) => <button key={i} className={`pad ${selected === i ? "selected" : ""} ${pad ? "filled" : ""}`} onClick={() => editPad(i)}><span>{pad?.kind === "bgm" ? "BGM" : pad ? "効果音" : "空き"}</span><strong>{pad?.name || "音源を追加"}</strong><small>{pad?.key || "キー未設定"}</small></button>)}</div>
-      <aside><h2>パッド設定</h2>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{draft && <div className="form">
+      <div className="transport">{mode === "prepare" ? <button disabled={busy} className="primary" onClick={startPerformance}>リハーサルを開始</button> : <><button disabled={busy || mode !== "stopped"} onClick={resumePerformance}>操作を再開</button><button disabled={mode !== "running"} onClick={() => { const token = generation.current; if (token !== null) void invoke("stop_bgm", { generation: token }).catch(error => setMessage(String(error))); }}>BGM停止</button><button disabled={busy} onClick={leavePerformance}>準備画面に戻る</button></>}<span>出力先 {outputs.find(device => device.id === outputId)?.name || (outputId ? "選択済み" : "未選択")}</span></div>
+      <div className="toolbar"><div><strong>{project.name}</strong><small>{directory}</small></div><div className="tabs">{project.pages.map((p, i) => <button className={i === pageIndex ? "active" : ""} key={i} onClick={() => { setPageIndex(i); setSelected(null); setDraft(null); }}>{p.name}</button>)}<button disabled={busy || mode !== "prepare"} onClick={addPage}>＋ ページ</button></div></div>
+      <div className="workspace"><div className="grid">{page?.pads.map((pad, i) => <button key={i} className={`pad ${selected === i ? "selected" : ""} ${pad ? "filled" : ""}`} onClick={() => mode === "prepare" ? editPad(i) : void playPad(pageIndex, i)} disabled={mode === "stopped" || (mode === "running" && !pad?.enabled)}><span>{pad?.kind === "bgm" ? "BGM" : pad ? "効果音" : "空き"}</span><strong>{pad?.name || "音源を追加"}</strong><small>{pad?.key || "キー未設定"}</small></button>)}</div>
+      <aside><h2>{mode === "prepare" ? "パッド設定" : "再生操作"}</h2>{mode !== "prepare" ? <p>パッドまたは割り当てたキーで再生します。Escで全停止します。</p> : <>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{draft && <div className="form">
         <label>名前<input value={draft.name} onChange={e => setDraft({ ...draft, name: e.target.value })} /></label>
         <label>種別<select value={draft.kind} onChange={e => setDraft({ ...draft, kind: e.target.value as Pad["kind"] })}><option value="effect">効果音</option><option value="bgm">BGM</option></select></label>
         <label>キー<input value={draft.key ?? ""} maxLength={1} onChange={e => setDraft({ ...draft, key: e.target.value || null })} /></label>
@@ -105,7 +167,7 @@ function App() {
         <label className="check"><input type="checkbox" checked={draft.looping} onChange={e => setDraft({ ...draft, looping: e.target.checked })} />ループ</label>
         <label className="check"><input type="checkbox" checked={draft.enabled} onChange={e => setDraft({ ...draft, enabled: e.target.checked })} />有効</label>
         <div className="actions"><button className="primary" disabled={busy} onClick={() => savePad()}>保存</button><button disabled={busy} onClick={() => savePad(true)}>パッドを消去</button></div>
-      </div>}</>}</aside></div></>}
+      </div>}</>}</>}</aside></div></>}
   </main>;
 }
 export default App;
