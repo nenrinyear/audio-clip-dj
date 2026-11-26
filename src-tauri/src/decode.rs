@@ -16,6 +16,16 @@ pub struct DecodedAudio {
 }
 
 pub fn decode(path: &Path, output_rate: u32) -> Result<DecodedAudio, String> {
+    decode_with_limit(path, output_rate, MAX_SAMPLES)
+}
+
+/// Limit both the decoded source and resampled output before allocating their buffers.
+pub fn decode_with_limit(
+    path: &Path,
+    output_rate: u32,
+    max_samples: usize,
+) -> Result<DecodedAudio, String> {
+    let max_samples = max_samples.min(MAX_SAMPLES);
     if output_rate == 0 {
         return Err("出力サンプルレートが不正です".into());
     }
@@ -69,7 +79,7 @@ pub fn decode(path: &Path, output_rate: u32) -> Result<DecodedAudio, String> {
         let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
         buffer.copy_interleaved_ref(decoded);
         let incoming = buffer.samples().len() / channels * 2;
-        if samples.len().saturating_add(incoming) > MAX_SAMPLES {
+        if samples.len().saturating_add(incoming) > max_samples {
             return Err("音源がメモリ上限を超えています".into());
         }
         for frame in buffer.samples().chunks_exact(channels) {
@@ -89,7 +99,7 @@ pub fn decode(path: &Path, output_rate: u32) -> Result<DecodedAudio, String> {
     let duration_seconds = frames as f64 / source_rate as f64;
     let output_frames = ((frames as u128 * output_rate as u128 + source_rate as u128 - 1)
         / source_rate as u128) as usize;
-    if output_frames > MAX_SAMPLES / 2 {
+    if output_frames > max_samples / 2 {
         return Err("音源がメモリ上限を超えています".into());
     }
     let converted = if source_rate == output_rate {
@@ -144,6 +154,7 @@ mod tests {
         let audio = decode(&path, 16000).unwrap();
         assert_eq!(audio.source_rate, 8000);
         assert_eq!(audio.clip.samples.len(), 8);
+        assert!(decode_with_limit(&path, 16000, 6).is_err());
         assert!((audio.clip.samples[2] - 0.25).abs() < 0.001);
         assert_eq!(audio.clip.samples[2], audio.clip.samples[3]);
     }

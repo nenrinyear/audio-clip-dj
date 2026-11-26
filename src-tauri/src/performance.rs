@@ -39,6 +39,7 @@ impl Performance {
         let generation = self.engine.generation();
         let rate = self.engine.open(device_id, first_channel)?;
         let mut prepared = Vec::new();
+        let mut errors = Vec::new();
         for page in project.pages {
             let mut row = Vec::new();
             for pad in page.pads {
@@ -48,8 +49,8 @@ impl Performance {
                         match self.engine.prepare(&path, &pad) {
                             Ok(index) => Some((index, pad)),
                             Err(error) => {
-                                self.engine.close();
-                                return Err(format!("{} / {}: {}", page.name, pad.name, error));
+                                errors.push(format!("{} / {}: {}", page.name, pad.name, error));
+                                None
                             }
                         }
                     }
@@ -58,10 +59,20 @@ impl Performance {
                 row.push(item);
             }
             prepared.push(row);
+            if self.engine.generation() != generation || self.engine.failed() {
+                break;
+            }
         }
         if self.engine.generation() != generation || self.engine.failed() {
             self.engine.close();
             return Err("準備中に停止または出力異常が発生しました".into());
+        }
+        if !errors.is_empty() {
+            self.engine.close();
+            return Err(format!(
+                "準備できない音源があります:\n{}",
+                errors.join("\n")
+            ));
         }
         *pads = Some(prepared);
         Ok(rate)

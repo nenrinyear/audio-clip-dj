@@ -22,6 +22,8 @@ use std::{
 
 const VOICES: usize = 32;
 const QUEUE: usize = 128;
+// 256 MiB of decoded samples across the whole project.
+const MAX_PREPARED_SAMPLES: usize = 64 * 1024 * 1024;
 
 struct Telemetry {
     voices: [AtomicU64; VOICES],
@@ -152,7 +154,12 @@ impl Engine {
         if session.failed.load(Ordering::SeqCst) {
             return Err("出力機器に異常があります".into());
         }
-        let clip = decode::decode(path, session.rate)?.clip;
+        let used: usize = session.clips.iter().map(|clip| clip.samples.len()).sum();
+        let remaining = MAX_PREPARED_SAMPLES.saturating_sub(used);
+        if remaining < 2 {
+            return Err("音源を準備するためのメモリ上限に達しました".into());
+        }
+        let clip = decode::decode_with_limit(path, session.rate, remaining)?.clip;
         let total = clip.samples.len() / 2;
         let start = (pad.start_seconds * session.rate as f64).floor() as usize;
         let end = pad
