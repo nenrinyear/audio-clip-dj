@@ -1,3 +1,4 @@
+pub mod decode;
 pub mod mixer;
 pub mod project;
 pub mod storage;
