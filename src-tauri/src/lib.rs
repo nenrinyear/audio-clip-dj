@@ -12,11 +12,14 @@ pub mod stream_decode;
 pub mod waveform;
 
 use project::{Page, Project};
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use tauri::{Emitter, Manager};
 
 #[derive(Default)]
-struct StorageLock(Mutex<()>);
+struct StorageLock(Arc<Mutex<()>>);
 
 #[tauri::command]
 fn create_project(
@@ -63,17 +66,27 @@ fn save_project(
 }
 
 #[tauri::command]
-fn import_audio(
+async fn import_audio(
     directory: String,
     source: String,
     lock: tauri::State<'_, StorageLock>,
 ) -> Result<String, String> {
-    let _guard = lock.0.lock().map_err(|e| e.to_string())?;
-    let path = Path::new(&directory);
-    if !path.join("project.json").is_file() {
-        return Err("プロジェクトが見つかりません".into());
-    }
-    let asset = storage::import_asset(path, Path::new(&source))?;
+    let lock = lock.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        import_audio_file(Path::new(&directory), Path::new(&source), &lock)
+    })
+    .await
+    .map_err(|error| format!("音源の取り込みを完了できません: {error}"))?
+}
+
+fn import_audio_file(path: &Path, source: &Path, lock: &Mutex<()>) -> Result<String, String> {
+    let asset = {
+        let _guard = lock.lock().map_err(|error| error.to_string())?;
+        if !path.join("project.json").is_file() {
+            return Err("プロジェクトが見つかりません".into());
+        }
+        storage::import_asset(path, source)?
+    };
     let copied = path.join("assets").join(&asset);
     if let Err(error) = stream_decode::validate(&copied) {
         let _ = std::fs::remove_file(copied);

@@ -160,7 +160,10 @@ impl StreamDecoder {
 /// Verify the complete stream with bounded memory, independent of clip duration.
 pub fn validate(path: &Path) -> Result<(), String> {
     let mut decoder = StreamDecoder::open(path, 48_000)?;
-    while decoder.next_frame()?.is_some() {}
+    if decoder.source_frame()?.is_none() {
+        return Err("音声データがありません".into());
+    }
+    while decoder.source_frame()?.is_some() {}
     Ok(())
 }
 

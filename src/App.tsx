@@ -453,6 +453,7 @@ function App() {
       await flushDraft();
       const source = await open({ multiple: false, filters: [{ name: "音声", extensions: ["wav", "mp3"] }] });
       if (!source) return;
+      setMessage("音源をコピーし、再生できるか確認しています…");
       const asset = await invoke<string>("import_audio", { directory, source });
       const name = source.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "音源";
       changeDraft({ name, asset, kind: "effect", color: "neutral", key: null, gain: 1, startSeconds: 0, endSeconds: null, looping: false, repeat: "ignore", fadeMs: 500, enabled: true });
