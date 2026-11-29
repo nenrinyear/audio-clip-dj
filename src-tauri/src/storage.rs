@@ -78,6 +78,58 @@ mod tests {
     use super::*;
     use crate::project::Page;
     #[test]
+    fn copied_project_can_play_imported_audio_without_original_files() {
+        let source = tempfile::tempdir().unwrap();
+        let original = tempfile::tempdir().unwrap();
+        let destination = tempfile::tempdir().unwrap();
+        let wave = source.path().join("tone.wav");
+        fs::write(&wave, b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x00\x20\x00\x40").unwrap();
+        let asset = import_asset(original.path(), &wave).unwrap();
+        let pad = serde_json::from_value(serde_json::json!({
+            "name": "Cue", "asset": asset, "kind": "effect", "key": "q",
+            "gain": 0.5, "startSeconds": 0.000125, "endSeconds": null,
+            "looping": false, "fadeMs": 500, "enabled": true
+        }))
+        .unwrap();
+        let mut pads = vec![None; 16];
+        pads[9] = Some(pad);
+        let project = Project {
+            version: 1,
+            name: "Portable show".into(),
+            pages: vec![Page {
+                name: "Main".into(),
+                pads,
+            }],
+            output_roles: crate::project::output_roles(),
+        };
+        save(original.path(), &project).unwrap();
+        fs::create_dir(destination.path().join("assets")).unwrap();
+        for relative in [
+            std::path::PathBuf::from("project.json"),
+            std::path::PathBuf::from("assets").join(&asset),
+        ] {
+            fs::copy(
+                original.path().join(&relative),
+                destination.path().join(&relative),
+            )
+            .unwrap();
+        }
+        source.close().unwrap();
+        original.close().unwrap();
+
+        let restored = load(destination.path()).unwrap();
+        assert!(missing_assets(destination.path(), &restored).is_empty());
+        let pad = restored.pages[0].pads[9].as_ref().unwrap();
+        assert_eq!(pad.key.as_deref(), Some("q"));
+        assert_eq!(pad.gain, 0.5);
+        let decoded =
+            crate::decode::decode(&destination.path().join("assets").join(&pad.asset), 8_000)
+                .unwrap();
+        let start = (pad.start_seconds * 8_000.0) as usize * 2;
+        assert_eq!(&decoded.clip.samples[start..], &[0.5, 0.5]);
+    }
+
+    #[test]
     fn project_round_trip_and_import() {
         let dir = tempfile::tempdir().unwrap();
         let project = Project {
