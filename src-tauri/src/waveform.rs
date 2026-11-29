@@ -12,25 +12,32 @@ pub struct Waveform {
     peaks: Vec<f32>,
 }
 
-pub fn read(directory: &Path, asset: &str) -> Result<Waveform, String> {
+pub fn read(
+    directory: &Path,
+    asset: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<Waveform, String> {
     if !valid_asset_name(asset) {
         return Err("音源名が不正です".into());
     }
     let _guard = WAVEFORM_DECODE.lock().map_err(|e| e.to_string())?;
+    if cancelled() {
+        return Err("波形の読み取りを中止しました".into());
+    }
     let path = directory.join("assets").join(asset);
-    calculate(&path)
+    calculate(&path, cancelled)
 }
 
 // When header length is exact, collect all peaks in one pass. If it is missing
 // or differs from the decoded length, use the observed length on a second pass.
-fn calculate(path: &Path) -> Result<Waveform, String> {
+fn calculate(path: &Path, cancelled: impl Fn() -> bool) -> Result<Waveform, String> {
     let mut decoder = StreamDecoder::open(path, RATE)?;
     let estimated = decoder.estimated_frames().unwrap_or(0);
-    let (frames, peaks) = scan(&mut decoder, estimated)?;
+    let (frames, peaks) = scan(&mut decoder, estimated, &cancelled)?;
     let peaks = if estimated == frames {
         peaks
     } else {
-        let (observed, peaks) = scan(&mut StreamDecoder::open(path, RATE)?, frames)?;
+        let (observed, peaks) = scan(&mut StreamDecoder::open(path, RATE)?, frames, &cancelled)?;
         if observed != frames {
             return Err("波形の読み取り中に音源が変更されました".into());
         }
@@ -42,11 +49,18 @@ fn calculate(path: &Path) -> Result<Waveform, String> {
     })
 }
 
-fn scan(decoder: &mut StreamDecoder, expected_frames: u64) -> Result<(u64, Vec<f32>), String> {
+fn scan(
+    decoder: &mut StreamDecoder,
+    expected_frames: u64,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(u64, Vec<f32>), String> {
     let bins = BINS.min(usize::try_from(expected_frames).unwrap_or(usize::MAX));
     let mut peaks = vec![0_f32; bins];
     let mut index = 0_u64;
     while let Some(frame) = decoder.next_frame()? {
+        if index % 1024 == 0 && cancelled() {
+            return Err("波形の読み取りを中止しました".into());
+        }
         if index < expected_frames {
             let bin = (((u128::from(index) + 1) * bins as u128)
                 .div_ceil(u128::from(expected_frames))
@@ -83,13 +97,13 @@ mod tests {
             file.write_all(&sample.to_le_bytes()).unwrap();
         }
         file.flush().unwrap();
-        let result = calculate(file.path()).unwrap();
+        let result = calculate(file.path(), || false).unwrap();
         assert_eq!(result.peaks, vec![0.5, 0.25]);
         assert_eq!(result.duration_seconds, 2.0 / f64::from(RATE));
     }
     #[test]
     fn asset_name_cannot_escape_the_project() {
-        assert!(read(Path::new("/tmp"), "../other.wav").is_err());
-        assert!(read(Path::new("/tmp"), "C:other.wav").is_err());
+        assert!(read(Path::new("/tmp"), "../other.wav", || false).is_err());
+        assert!(read(Path::new("/tmp"), "C:other.wav", || false).is_err());
     }
 }
