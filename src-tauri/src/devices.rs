@@ -48,21 +48,35 @@ pub(crate) fn open_exclusive(
 /// Only enumerate concrete devices. CPAL's default device may follow OS routing changes.
 pub fn outputs() -> Result<Vec<OutputDevice>, String> {
     let mut result = Vec::new();
+    let mut errors = Vec::new();
     for host_id in cpal::available_hosts() {
-        let host = cpal::host_from_id(host_id).map_err(|e| format!("{}: {e}", host_id.name()))?;
-        for device in host
-            .output_devices()
-            .map_err(|e| format!("{}: {e}", host_id.name()))?
-        {
-            let id = device.id().map_err(|e| e.to_string())?.to_string();
-            let name = device
-                .description()
-                .map_err(|e| e.to_string())?
-                .name()
-                .to_owned();
-            let configurations = device
-                .supported_output_configs()
-                .map_err(|e| format!("{name}: {e}"))?
+        let devices = match cpal::host_from_id(host_id).and_then(|host| host.output_devices()) {
+            Ok(devices) => devices,
+            Err(error) => {
+                errors.push(format!("{}: {error}", host_id.name()));
+                continue;
+            }
+        };
+        for device in devices {
+            let (id, name) = match device.id().and_then(|id| {
+                device
+                    .description()
+                    .map(|description| (id.to_string(), description.name().to_owned()))
+            }) {
+                Ok(info) => info,
+                Err(error) => {
+                    errors.push(format!("{}: {error}", host_id.name()));
+                    continue;
+                }
+            };
+            let configurations = match device.supported_output_configs() {
+                Ok(configurations) => configurations,
+                Err(error) => {
+                    errors.push(format!("{name}: {error}"));
+                    continue;
+                }
+            };
+            let configurations = configurations
                 .map(|config| OutputConfiguration {
                     channels: config.channels(),
                     min_sample_rate: config.min_sample_rate(),
@@ -95,6 +109,9 @@ pub fn outputs() -> Result<Vec<OutputDevice>, String> {
                 configurations,
             });
         }
+    }
+    if result.is_empty() && !errors.is_empty() {
+        return Err(errors.join("\n"));
     }
     Ok(result)
 }
