@@ -131,7 +131,7 @@ pub fn prepare(
     prefix_frames: usize,
     queue_frames: usize,
 ) -> Result<(StreamOwner, StreamReader), String> {
-    let total = validated_output_frames(path, rate)?;
+    let total = validated_output_frames(path, rate, || false)?;
     prepare_validated(
         path,
         rate,

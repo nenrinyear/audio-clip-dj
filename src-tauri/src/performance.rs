@@ -55,13 +55,16 @@ impl Performance {
         let rate = self.engine.open(device_id, first_channel, monitor_stop)?;
         let mut prepared = Vec::new();
         let mut errors = Vec::new();
-        for page in project.pages {
+        'preparation: for page in project.pages {
             let mut row = Vec::new();
             for pad in page.pads {
+                if self.engine.generation() != generation || self.engine.failed() {
+                    break 'preparation;
+                }
                 let item = match pad {
                     Some(pad) if pad.enabled => {
                         let path = Path::new(directory).join("assets").join(&pad.asset);
-                        match self.engine.prepare(&path, &pad) {
+                        match self.engine.prepare(&path, &pad, generation) {
                             Ok(index) => Some((index, pad)),
                             Err(error) => {
                                 errors.push(format!("{} / {}: {}", page.name, pad.name, error));

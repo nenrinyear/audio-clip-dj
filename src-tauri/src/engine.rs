@@ -220,11 +220,14 @@ impl Engine {
             .as_ref()
             .map(|session| (session.device_id.clone(), session.first_channel)))
     }
-    pub fn prepare(&self, path: &Path, pad: &Pad) -> Result<usize, String> {
+    pub fn prepare(&self, path: &Path, pad: &Pad, generation: u64) -> Result<usize, String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
         if session.failed.load(Ordering::SeqCst) {
             return Err("出力機器に異常があります".into());
+        }
+        if session.stop.generation() != generation {
+            return Err("音源の準備を中止しました".into());
         }
         let used: usize = session.clips.iter().map(|clip| clip.samples_reserved).sum();
         let remaining = MAX_PREPARED_SAMPLES.saturating_sub(used);
@@ -243,7 +246,11 @@ impl Engine {
             let total = if let Some(&frames) = session.validated_bgm_frames.get(path) {
                 frames
             } else {
-                let frames = crate::stream_decode::validated_output_frames(path, session.rate)?;
+                let frames =
+                    crate::stream_decode::validated_output_frames(path, session.rate, || {
+                        session.stop.generation() != generation
+                            || session.failed.load(Ordering::SeqCst)
+                    })?;
                 session.validated_bgm_frames.insert(path.to_owned(), frames);
                 frames
             };
@@ -913,11 +920,11 @@ mod tests {
             "startSeconds":0.0,"endSeconds":null,"looping":true,"fadeMs":500,"enabled":true
         }))
         .unwrap();
-        let bgm = engine.prepare(&path, &pad).unwrap();
+        let bgm = engine.prepare(&path, &pad, engine.generation()).unwrap();
         let bgm_pad = pad.clone();
         pad.kind = PadKind::Effect;
         pad.end_seconds = Some(0.1);
-        let effect = engine.prepare(&path, &pad).unwrap();
+        let effect = engine.prepare(&path, &pad, engine.generation()).unwrap();
         let generation = engine.generation();
         engine.resume(generation).unwrap();
         engine.play(bgm, &bgm_pad, generation).unwrap();

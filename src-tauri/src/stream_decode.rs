@@ -180,10 +180,20 @@ impl StreamDecoder {
 }
 
 /// Decode and validate the entire file without resampling or retaining its audio.
-pub(crate) fn validated_output_frames(path: &Path, output_rate: u32) -> Result<u64, String> {
+pub(crate) fn validated_output_frames(
+    path: &Path,
+    output_rate: u32,
+    cancelled: impl Fn() -> bool,
+) -> Result<u64, String> {
     let mut decoder = StreamDecoder::open(path, output_rate)?;
     let mut frames = 0_u64;
-    while decoder.source_frame()?.is_some() {
+    loop {
+        if cancelled() {
+            return Err("音源の準備を中止しました".into());
+        }
+        if decoder.source_frame()?.is_none() {
+            break;
+        }
         // source_frame has already validated the full packet.
         let packet_frames = decoder.packet.len() as u64;
         frames = frames
@@ -200,7 +210,7 @@ pub(crate) fn validated_output_frames(path: &Path, output_rate: u32) -> Result<u
 }
 
 pub fn validate(path: &Path) -> Result<(), String> {
-    validated_output_frames(path, 48_000).map(|_| ())
+    validated_output_frames(path, 48_000, || false).map(|_| ())
 }
 
 #[cfg(test)]
