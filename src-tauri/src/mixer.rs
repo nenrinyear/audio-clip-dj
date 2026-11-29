@@ -276,8 +276,10 @@ impl Mixer {
                     }
                 }
             }
-            frame[0] = left.clamp(-1.0, 1.0) as f32;
-            frame[1] = right.clamp(-1.0, 1.0) as f32;
+            let peak = left.abs().max(right.abs());
+            let scale = if peak > 1.0 { peak.recip() } else { 1.0 };
+            frame[0] = (left * scale) as f32;
+            frame[1] = (right * scale) as f32;
         }
     }
 }
@@ -436,6 +438,28 @@ mod tests {
         mixer.render(&mut out);
         assert_eq!(out, [0.5, -0.5]);
     }
+    #[test]
+    fn peak_limiting_preserves_the_stereo_balance() {
+        let stop = StopSignal::default();
+        let generation = stop.generation();
+        let mut mixer = Mixer::new(2, stop);
+        mixer.resume(generation).unwrap();
+        let clip = Clip {
+            samples: Arc::from([0.8, -0.4]),
+        };
+        for id in 0..2 {
+            mixer
+                .play(
+                    Voice::new(clip.clone(), id, 0..2, 1.0, false, false, 0),
+                    generation,
+                )
+                .unwrap();
+        }
+        let mut output = [0.0; 2];
+        mixer.render(&mut output);
+        assert_eq!(output, [1.0, -0.5]);
+    }
+
     #[test]
     fn extreme_finite_samples_cannot_make_the_mix_nan() {
         let stop = StopSignal::default();
