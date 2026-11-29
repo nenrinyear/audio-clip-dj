@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -23,7 +23,10 @@ pub enum ReadResult {
 
 pub struct StreamReader {
     prefix: Arc<[[f32; 2]]>,
-    consumer: Consumer<[f32; 2]>,
+    consumer: Consumer<(u64, [f32; 2])>,
+    requested_epoch: Arc<AtomicU64>,
+    epoch: u64,
+    pending: Option<[f32; 2]>,
     position: u64,
     length: u64,
     looping: bool,
@@ -31,17 +34,44 @@ pub struct StreamReader {
     failed: Arc<AtomicU8>,
 }
 impl StreamReader {
+    /// Restart at the prepared beginning without opening or decoding a file.
+    /// Old queue entries are discarded incrementally while the prefix plays.
+    pub fn restart(&mut self) {
+        self.position = 0;
+        self.pending = None;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.requested_epoch.store(self.epoch, Ordering::Release);
+    }
+
+    fn discard_stale(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
+        // Bounded work per output frame, even if a long queue belongs to an old play.
+        for _ in 0..16 {
+            match self.consumer.pop() {
+                Ok((epoch, frame)) if epoch == self.epoch => {
+                    self.pending = Some(frame);
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    }
+
     /// Nonblocking, allocation-free; suitable for an audio callback.
     pub fn next_frame(&mut self) -> ReadResult {
         if !self.looping && self.position >= self.length {
             return ReadResult::End;
         }
+        self.discard_stale();
         let frame = if self.loop_in_prefix {
             Some(self.prefix[(self.position % self.length) as usize])
         } else if self.position < self.prefix.len() as u64 {
             Some(self.prefix[self.position as usize])
         } else {
-            self.consumer.pop().ok()
+            self.pending.take()
         };
         match frame {
             Some(frame) => {
@@ -109,6 +139,8 @@ pub fn prepare(
     }
     let loop_in_prefix = looping && prefix_len as u64 == length;
     let (producer, consumer) = RingBuffer::new(queue_frames);
+    let requested_epoch = Arc::new(AtomicU64::new(1));
+    let worker_epoch = requested_epoch.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicU8::new(0));
     let (tx, rx) = mpsc::sync_channel(1);
@@ -124,6 +156,9 @@ pub fn prepare(
             looping: looping && !loop_in_prefix,
             decoder,
             cursor: start + prefix_len as u64,
+            prefix_len: prefix_len as u64,
+            epoch: 1,
+            requested_epoch: worker_epoch,
             producer,
             stop: thread_stop,
         };
@@ -135,6 +170,13 @@ pub fn prepare(
             return;
         }
         while !state.stop.load(Ordering::Acquire) {
+            let requested = state.requested_epoch.load(Ordering::Acquire);
+            if requested != state.epoch {
+                if state.reset(requested).is_err() {
+                    thread_failed.store(1, Ordering::Release);
+                    break;
+                }
+            }
             if state.producer.is_full() || (!state.looping && state.cursor >= state.end) {
                 thread::sleep(Duration::from_millis(2));
             } else if state.produce_one().is_err() {
@@ -157,6 +199,9 @@ pub fn prepare(
             StreamReader {
                 prefix: prefix.into(),
                 consumer,
+                requested_epoch,
+                epoch: 1,
+                pending: None,
                 position: 0,
                 length,
                 looping,
@@ -181,10 +226,20 @@ struct Worker {
     looping: bool,
     decoder: StreamDecoder,
     cursor: u64,
-    producer: Producer<[f32; 2]>,
+    prefix_len: u64,
+    epoch: u64,
+    requested_epoch: Arc<AtomicU64>,
+    producer: Producer<(u64, [f32; 2])>,
     stop: Arc<AtomicBool>,
 }
 impl Worker {
+    fn reset(&mut self, epoch: u64) -> Result<(), String> {
+        self.decoder = StreamDecoder::open(&self.path, self.rate)?;
+        skip(&mut self.decoder, self.start + self.prefix_len)?;
+        self.cursor = self.start + self.prefix_len;
+        self.epoch = epoch;
+        Ok(())
+    }
     fn produce_one(&mut self) -> Result<(), String> {
         if self.cursor >= self.end {
             if !self.looping {
@@ -199,7 +254,7 @@ impl Worker {
             .next_frame()?
             .ok_or("音源が途中で終了しました")?;
         self.producer
-            .push(frame)
+            .push((self.epoch, frame))
             .map_err(|_| "先読みバッファが満杯です")?;
         self.cursor += 1;
         Ok(())
@@ -273,6 +328,44 @@ mod tests {
         for index in 0..100 {
             let expected = if index % 2 == 0 { 0.125 } else { 0.25 };
             assert_eq!(reader.next_frame(), ReadResult::Frame([expected, expected]));
+        }
+        drop(reader);
+        drop(owner);
+    }
+
+    #[test]
+    fn restart_plays_prefix_immediately_and_discards_old_queue_data() {
+        let file = audio();
+        let (owner, mut reader) = prepare(file.path(), 8_000, 0, None, false, 2, 4).unwrap();
+        assert_eq!(reader.next_frame(), ReadResult::Frame([0.0, 0.0]));
+        assert_eq!(reader.next_frame(), ReadResult::Frame([0.125, 0.125]));
+        assert_eq!(reader.next_frame(), ReadResult::Frame([0.25, 0.25]));
+        reader.restart();
+        assert_eq!(reader.next_frame(), ReadResult::Frame([0.0, 0.0]));
+        assert_eq!(reader.next_frame(), ReadResult::Frame([0.125, 0.125]));
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            match reader.next_frame() {
+                ReadResult::Frame(frame) => {
+                    assert_eq!(frame, [0.25, 0.25]);
+                    break;
+                }
+                ReadResult::Underrun if std::time::Instant::now() < deadline => thread::yield_now(),
+                result => panic!("unexpected read: {result:?}"),
+            }
+        }
+        drop(reader);
+        drop(owner);
+    }
+
+    #[test]
+    fn repeated_restart_never_returns_a_frame_from_an_old_play() {
+        let file = audio();
+        let (owner, mut reader) = prepare(file.path(), 8_000, 0, None, false, 2, 4).unwrap();
+        for _ in 0..20 {
+            reader.restart();
+            assert_eq!(reader.next_frame(), ReadResult::Frame([0.0, 0.0]));
+            assert_eq!(reader.next_frame(), ReadResult::Frame([0.125, 0.125]));
         }
         drop(reader);
         drop(owner);
