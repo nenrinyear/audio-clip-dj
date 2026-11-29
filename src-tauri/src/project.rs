@@ -7,6 +7,19 @@ pub struct Project {
     pub version: u32,
     pub name: String,
     pub pages: Vec<Page>,
+    #[serde(default = "output_roles")]
+    pub output_roles: [OutputRole; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OutputRole {
+    Venue,
+    Monitor,
+}
+
+pub fn output_roles() -> [OutputRole; 2] {
+    [OutputRole::Venue, OutputRole::Monitor]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +87,9 @@ impl Project {
         if self.name.trim().is_empty() || self.pages.is_empty() {
             return Err("Project needs a name and at least one page".into());
         }
+        if self.output_roles[0] == self.output_roles[1] {
+            return Err("会場出力と試聴出力の用途が必要です".into());
+        }
         let mut keys = HashSet::new();
         for page in &self.pages {
             if page.name.trim().is_empty() || page.pads.len() != 16 {
@@ -111,6 +127,18 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_projects_gain_portable_output_roles_on_save() {
+        let project: Project =
+            serde_json::from_str(r#"{"version":1,"name":"show","pages":[]}"#).unwrap();
+        assert_eq!(project.output_roles, output_roles());
+        let saved = serde_json::to_value(project).unwrap();
+        assert_eq!(
+            saved["outputRoles"],
+            serde_json::json!(["venue", "monitor"])
+        );
+    }
+
     #[test]
     fn old_pad_defaults_to_ignoring_repeats() {
         let json = r#"{"name":"cue","asset":"cue.wav","kind":"effect","key":null,"gain":1.0,"startSeconds":0.0,"endSeconds":null,"looping":false,"fadeMs":500,"enabled":true}"#;

@@ -82,6 +82,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let project = Project {
             version: 1,
+            output_roles: crate::project::output_roles(),
             name: "公演".into(),
             pages: vec![Page {
                 name: "本編".into(),

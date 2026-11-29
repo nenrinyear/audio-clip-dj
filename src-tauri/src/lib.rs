@@ -31,6 +31,7 @@ fn create_project(
     }
     let project = Project {
         version: 1,
+        output_roles: crate::project::output_roles(),
         name,
         pages: vec![Page {
             name: "本編".into(),
