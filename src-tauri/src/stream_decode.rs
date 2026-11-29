@@ -22,6 +22,7 @@ pub struct StreamDecoder {
     expected_wav_frames: Option<u64>,
     decoded_frames: u64,
     source_rate: Option<u32>,
+    conversion_buffer: Option<SampleBuffer<f32>>,
     packet: Vec<[f32; 2]>,
     packet_pos: usize,
     source_index: u64,
@@ -84,6 +85,7 @@ impl StreamDecoder {
             expected_wav_frames,
             decoded_frames: 0,
             source_rate: None,
+            conversion_buffer: None,
             packet: Vec::new(),
             packet_pos: 0,
             source_index: 0,
@@ -138,7 +140,18 @@ impl StreamDecoder {
                 return Err("途中でサンプルレートが変わる音源には対応していません".into());
             }
             self.source_rate = Some(spec.rate);
-            let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+            let required = decoded.capacity().saturating_mul(channels);
+            if self
+                .conversion_buffer
+                .as_ref()
+                .is_none_or(|buffer| buffer.capacity() < required)
+            {
+                self.conversion_buffer = Some(SampleBuffer::new(decoded.capacity() as u64, spec));
+            }
+            let buffer = self
+                .conversion_buffer
+                .as_mut()
+                .expect("conversion buffer initialized");
             buffer.copy_interleaved_ref(decoded);
             self.packet.clear();
             for frame in buffer.samples().chunks_exact(channels) {
