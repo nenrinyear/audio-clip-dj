@@ -262,6 +262,7 @@ impl Engine {
                 pad.looping,
                 prefix,
                 queue,
+                || session.stop.generation() != generation || session.failed.load(Ordering::SeqCst),
             )?;
             let samples = usize::try_from(reader.length())
                 .ok()

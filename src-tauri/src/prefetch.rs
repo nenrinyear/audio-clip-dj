@@ -108,9 +108,13 @@ impl Drop for StreamOwner {
     }
 }
 
-fn skip(decoder: &mut StreamDecoder, frames: u64, stop: Option<&AtomicBool>) -> Result<(), String> {
+fn skip(
+    decoder: &mut StreamDecoder,
+    frames: u64,
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
     for index in 0..frames {
-        if index % 1024 == 0 && stop.is_some_and(|signal| signal.load(Ordering::Acquire)) {
+        if index % 1024 == 0 && cancelled() {
             return Err("先読みを中止しました".into());
         }
         if decoder.next_frame()?.is_none() {
@@ -140,6 +144,7 @@ pub fn prepare(
         looping,
         prefix_frames,
         queue_frames,
+        || false,
     )
 }
 
@@ -152,6 +157,7 @@ pub(crate) fn prepare_validated(
     looping: bool,
     prefix_frames: usize,
     queue_frames: usize,
+    cancelled: impl Fn() -> bool,
 ) -> Result<(StreamOwner, StreamReader), String> {
     if rate == 0 || prefix_frames == 0 || queue_frames == 0 {
         return Err("先読み設定が不正です".into());
@@ -163,10 +169,13 @@ pub(crate) fn prepare_validated(
     }
     let length = end - start;
     let mut decoder = StreamDecoder::open(path, rate)?;
-    skip(&mut decoder, start, None)?;
+    skip(&mut decoder, start, &cancelled)?;
     let prefix_len = (prefix_frames as u64).min(length) as usize;
     let mut prefix = Vec::with_capacity(prefix_len);
-    for _ in 0..prefix_len {
+    for frame in 0..prefix_len {
+        if frame % 1024 == 0 && cancelled() {
+            return Err("先読みを中止しました".into());
+        }
         prefix.push(decoder.next_frame()?.ok_or("音源が途中で終了しました")?);
     }
     let loop_in_prefix = looping && prefix_len as u64 == length;
@@ -267,11 +276,9 @@ struct Worker {
 impl Worker {
     fn reset(&mut self, epoch: u64) -> Result<(), String> {
         self.decoder = StreamDecoder::open(&self.path, self.rate)?;
-        skip(
-            &mut self.decoder,
-            self.start + self.prefix_len,
-            Some(&self.stop),
-        )?;
+        skip(&mut self.decoder, self.start + self.prefix_len, || {
+            self.stop.load(Ordering::Acquire)
+        })?;
         self.cursor = self.start + self.prefix_len;
         self.epoch = epoch;
         Ok(())
@@ -282,7 +289,9 @@ impl Worker {
                 return Ok(());
             }
             self.decoder = StreamDecoder::open(&self.path, self.rate)?;
-            skip(&mut self.decoder, self.start, Some(&self.stop))?;
+            skip(&mut self.decoder, self.start, || {
+                self.stop.load(Ordering::Acquire)
+            })?;
             self.cursor = self.start;
         }
         let frame = self
@@ -376,7 +385,7 @@ mod tests {
         let mut decoder = StreamDecoder::open(file.path(), 8_000).unwrap();
         let stop = AtomicBool::new(true);
         assert_eq!(
-            skip(&mut decoder, u64::MAX, Some(&stop)).unwrap_err(),
+            skip(&mut decoder, u64::MAX, || stop.load(Ordering::Acquire)).unwrap_err(),
             "先読みを中止しました"
         );
         assert_eq!(decoder.next_frame().unwrap(), Some([0.0; 2]));
