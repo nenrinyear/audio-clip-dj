@@ -156,11 +156,14 @@ async fn start_output_test(
 }
 
 #[tauri::command]
-fn activate_output_test(
+async fn activate_output_test(
     token: u64,
     state: tauri::State<'_, output_test::OutputTest>,
 ) -> Result<(), String> {
-    state.activate(token)
+    let test = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || test.activate_and_wait(token))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

@@ -15,6 +15,7 @@ pub struct OutputTest {
     generation: Arc<AtomicU64>,
     start_lock: Arc<Mutex<()>>,
     active: Arc<AtomicU64>,
+    rendered: Arc<AtomicU64>,
     worker: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
@@ -61,6 +62,24 @@ impl OutputTest {
         Ok(())
     }
 
+    pub fn activate_and_wait(&self, token: u64) -> Result<(), String> {
+        self.activate(token)?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            if self.generation.load(Ordering::SeqCst) != token {
+                return Err("テスト音は停止しています".into());
+            }
+            if self.rendered.load(Ordering::Acquire) == token {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                cancel_if_current(&self.generation, token);
+                return Err("テスト音を音声バッファに送れませんでした".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     pub fn start(&self, device_id: String, first_channel: usize) -> Result<u64, String> {
         let token = self
             .generation
@@ -73,6 +92,7 @@ impl OutputTest {
         self.wait_for_worker()?;
         let worker_generation = self.generation.clone();
         let active = self.active.clone();
+        let rendered = self.rendered.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         let handle = std::thread::spawn(move || {
             #[cfg(windows)]
@@ -86,6 +106,7 @@ impl OutputTest {
                             active,
                             first_channel,
                             token,
+                            rendered,
                         );
                         let ready = match stream.render_next(&mut render) {
                             Ok(true) => Ok(()),
@@ -114,6 +135,7 @@ impl OutputTest {
                 worker_generation.clone(),
                 active,
                 token,
+                rendered,
             );
             match result {
                 Ok(stream) => {
@@ -154,6 +176,7 @@ fn open_stream(
     signal: Arc<AtomicU64>,
     active: Arc<AtomicU64>,
     token: u64,
+    rendered: Arc<AtomicU64>,
 ) -> Result<cpal::Stream, String> {
     let id: cpal::DeviceId = id.parse().map_err(|e: cpal::Error| e.to_string())?;
     let host = cpal::host_from_id(id.host()).map_err(|e| e.to_string())?;
@@ -175,6 +198,7 @@ fn open_stream(
             first_channel,
             token,
             received.clone(),
+            rendered.clone(),
         )?,
         SampleFormat::F64 => build::<f64>(
             &device,
@@ -184,6 +208,7 @@ fn open_stream(
             first_channel,
             token,
             received.clone(),
+            rendered.clone(),
         )?,
         SampleFormat::I16 => build::<i16>(
             &device,
@@ -193,6 +218,7 @@ fn open_stream(
             first_channel,
             token,
             received.clone(),
+            rendered.clone(),
         )?,
         SampleFormat::I32 => build::<i32>(
             &device,
@@ -202,6 +228,7 @@ fn open_stream(
             first_channel,
             token,
             received.clone(),
+            rendered.clone(),
         )?,
         SampleFormat::U16 => build::<u16>(
             &device,
@@ -211,6 +238,7 @@ fn open_stream(
             first_channel,
             token,
             received.clone(),
+            rendered.clone(),
         )?,
         other => return Err(format!("このサンプル形式には対応していません: {other}")),
     };
@@ -236,6 +264,7 @@ fn build<T: SizedSample + FromSample<f32> + 'static>(
     first_channel: usize,
     token: u64,
     received: Arc<AtomicBool>,
+    rendered: Arc<AtomicU64>,
 ) -> Result<cpal::Stream, String> {
     let error_signal = signal.clone();
     let mut render = test_renderer(
@@ -245,6 +274,7 @@ fn build<T: SizedSample + FromSample<f32> + 'static>(
         active,
         first_channel,
         token,
+        rendered,
     );
     device
         .build_output_stream(
@@ -266,9 +296,12 @@ fn test_renderer<T: SizedSample + FromSample<f32>>(
     active: Arc<AtomicU64>,
     first_channel: usize,
     token: u64,
+    rendered: Arc<AtomicU64>,
 ) -> impl FnMut(&mut [T]) + use<T> {
     let mut position = 0;
+    let mut reported_tone = false;
     move |output| {
+        let mut sent_tone = false;
         for frame in output.chunks_mut(channels) {
             let enabled =
                 signal.load(Ordering::SeqCst) == token && active.load(Ordering::SeqCst) == token;
@@ -296,6 +329,13 @@ fn test_renderer<T: SizedSample + FromSample<f32>>(
                     position + 1
                 };
             }
+            if !reported_tone && value.abs() >= 0.001 && first_channel < frame.len() {
+                sent_tone = true;
+            }
+        }
+        if sent_tone && signal.load(Ordering::SeqCst) == token {
+            rendered.store(token, Ordering::Release);
+            reported_tone = true;
         }
     }
 }
