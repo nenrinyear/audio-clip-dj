@@ -22,3 +22,22 @@ fieldset.form{border:0;padding:0;min-width:0}.save-state{font-size:12px}
 .pad.error{border-color:#d76d70;background:#3a2026}.pad-error{font-style:normal;font-size:11px;color:#f8b0b2;overflow-wrap:anywhere}
 .loop-badge{font-size:11px;background:#1d625b;color:#c9f4ec;border-radius:4px;padding:1px 6px;margin-left:6px}
 .bgm-near-end{color:#f1bc5b;font-weight:700}
+
+.performance-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #111721;
+  padding: 12px 0;
+  border-bottom: 1px solid #334255;
+}
+.performance-header .transport { margin-top: 10px; }
+.performance-workspace { grid-template-columns: minmax(0, 1fr); }
+.performance-footer {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 12px 0;
+}
+.performance-footer h3, .performance-footer p { margin: 0; }
