@@ -155,12 +155,12 @@ impl Mixer {
         self.voices[slot] = Some(voice);
         Ok(())
     }
-    pub fn stop_bgm(&mut self, frames: usize, generation: u64) {
+    pub fn stop_bgm(&mut self, generation: u64) {
         if !self.armed || generation != self.generation || generation != self.stop.generation() {
             return;
         }
         for voice in self.voices.iter_mut().flatten().filter(|v| v.bgm) {
-            voice.fade_to(0.0, frames);
+            voice.fade_to(0.0, voice.fade_frames);
         }
     }
     pub fn resume(&mut self, generation: u64) -> Result<(), &'static str> {
@@ -326,7 +326,9 @@ mod tests {
         let mut out = [0.0; 4];
         mixer.render(&mut out);
         assert_eq!(out, [1.0, -1.0, 0.5, -0.5]);
-        mixer.stop_bgm(0, generation);
+        mixer.stop_bgm(generation);
+        mixer.render(&mut out);
+        assert_eq!(out, [1.0, -1.0, 0.375, -0.375]);
         mixer.render(&mut out);
         assert_eq!(out, [0.5, -0.5, 0.25, -0.25]);
     }

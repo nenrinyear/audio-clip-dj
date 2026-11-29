@@ -62,7 +62,7 @@ pub struct EngineStatus {
 enum Command {
     Resume(u64),
     Play(Voice, u64),
-    StopBgm(usize, u64),
+    StopBgm(u64),
 }
 struct Session {
     commands: Producer<Command>,
@@ -236,16 +236,15 @@ impl Engine {
             .push(Command::Play(voice, generation))
             .map_err(|_| "操作が混み合っています".into())
     }
-    pub fn stop_bgm(&self, fade_ms: u32, generation: u64) -> Result<(), String> {
+    pub fn stop_bgm(&self, generation: u64) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
-        let frames = (u64::from(fade_ms) * u64::from(session.rate) / 1000) as usize;
         if session.stop.generation() != generation {
             return Err("停止後の操作です".into());
         }
         session
             .commands
-            .push(Command::StopBgm(frames, generation))
+            .push(Command::StopBgm(generation))
             .map_err(|_| "操作が混み合っています".into())
     }
     pub fn set_master(&self, gain: f32) -> Result<(), String> {
@@ -420,7 +419,7 @@ fn build<T: SizedSample + FromSample<f32>>(
                         Command::Play(voice, generation) => {
                             let _ = mixer.play(voice, generation);
                         }
-                        Command::StopBgm(frames, generation) => mixer.stop_bgm(frames, generation),
+                        Command::StopBgm(generation) => mixer.stop_bgm(generation),
                     }
                 }
                 let _ = mixer.set_master(f32::from_bits(telemetry.master.load(Ordering::Relaxed)));

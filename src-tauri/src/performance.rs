@@ -130,7 +130,7 @@ impl Performance {
         })
     }
     pub fn stop_bgm(&self, generation: u64) -> Result<(), String> {
-        self.engine.stop_bgm(500, generation)
+        self.engine.stop_bgm(generation)
     }
     pub fn stop(&self) {
         self.engine.stop();
