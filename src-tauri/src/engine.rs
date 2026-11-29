@@ -89,6 +89,7 @@ struct Session {
     device_id: String,
     first_channel: usize,
     clips: Vec<PreparedClip>,
+    validated_bgm_frames: std::collections::HashMap<PathBuf, u64>,
     telemetry: Arc<Telemetry>,
 }
 impl Drop for Session {
@@ -208,6 +209,7 @@ impl Engine {
             device_id: id,
             first_channel,
             clips: Vec::new(),
+            validated_bgm_frames: std::collections::HashMap::new(),
             telemetry,
         });
         Ok(rate)
@@ -238,11 +240,18 @@ impl Engine {
             if reserved > remaining {
                 return Err("音源を準備するためのメモリ上限に達しました".into());
             }
-            let (owner, reader) = prefetch::prepare(
+            let total = if let Some(&frames) = session.validated_bgm_frames.get(path) {
+                frames
+            } else {
+                let frames = crate::stream_decode::validated_output_frames(path, session.rate)?;
+                session.validated_bgm_frames.insert(path.to_owned(), frames);
+                frames
+            };
+            let (owner, reader) = prefetch::prepare_validated(
                 path,
                 session.rate,
-                start as u64,
-                end.map(|value| value as u64),
+                start as u64..end.map(|value| value as u64).unwrap_or(total),
+                total,
                 pad.looping,
                 prefix,
                 queue,

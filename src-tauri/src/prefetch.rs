@@ -131,11 +131,33 @@ pub fn prepare(
     prefix_frames: usize,
     queue_frames: usize,
 ) -> Result<(StreamOwner, StreamReader), String> {
+    let total = validated_output_frames(path, rate)?;
+    prepare_validated(
+        path,
+        rate,
+        start..end.unwrap_or(total),
+        total,
+        looping,
+        prefix_frames,
+        queue_frames,
+    )
+}
+
+/// Prepare a pad range in a file already validated at this output rate.
+pub(crate) fn prepare_validated(
+    path: &Path,
+    rate: u32,
+    range: std::ops::Range<u64>,
+    total: u64,
+    looping: bool,
+    prefix_frames: usize,
+    queue_frames: usize,
+) -> Result<(StreamOwner, StreamReader), String> {
     if rate == 0 || prefix_frames == 0 || queue_frames == 0 {
         return Err("先読み設定が不正です".into());
     }
-    let total = validated_output_frames(path, rate)?;
-    let end = end.unwrap_or(total);
+    let start = range.start;
+    let end = range.end;
     if start >= end || end > total {
         return Err("再生範囲が音源の長さを超えています".into());
     }
