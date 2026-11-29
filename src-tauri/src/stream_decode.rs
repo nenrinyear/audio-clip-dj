@@ -1,0 +1,222 @@
+//! Incremental decoding and resampling for non-realtime worker threads.
+//!
+//! Only the current decoded packet is retained. The caller decides how much audio to
+//! buffer and must never invoke this decoder from an audio callback.
+use std::{fs::File, path::Path};
+use symphonia::core::{
+    audio::SampleBuffer,
+    codecs::{Decoder, DecoderOptions},
+    errors::Error,
+    formats::{FormatOptions, FormatReader},
+    io::MediaSourceStream,
+    meta::MetadataOptions,
+    probe::Hint,
+};
+
+pub struct StreamDecoder {
+    format: Box<dyn FormatReader>,
+    decoder: Box<dyn Decoder>,
+    track_id: u32,
+    output_rate: u32,
+    source_rate: Option<u32>,
+    packet: Vec<[f32; 2]>,
+    packet_pos: usize,
+    source_index: u64,
+    output_index: u64,
+    current: Option<[f32; 2]>,
+    next: Option<[f32; 2]>,
+    initialized: bool,
+    eof: bool,
+}
+
+impl StreamDecoder {
+    pub fn open(path: &Path, output_rate: u32) -> Result<Self, String> {
+        if output_rate == 0 {
+            return Err("出力サンプルレートが不正です".into());
+        }
+        let file = File::open(path).map_err(|e| format!("音源を開けません: {e}"))?;
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ext);
+        }
+        let format = symphonia::default::get_probe()
+            .format(
+                &hint,
+                stream,
+                &FormatOptions::default(),
+                &MetadataOptions::default(),
+            )
+            .map_err(|e| format!("音源形式を読み取れません: {e}"))?
+            .format;
+        let track = format
+            .default_track()
+            .ok_or("音声トラックが見つかりません")?;
+        let track_id = track.id;
+        let decoder = symphonia::default::get_codecs()
+            .make(&track.codec_params, &DecoderOptions::default())
+            .map_err(|e| format!("音声デコーダーを開けません: {e}"))?;
+        Ok(Self {
+            format,
+            decoder,
+            track_id,
+            output_rate,
+            source_rate: None,
+            packet: Vec::new(),
+            packet_pos: 0,
+            source_index: 0,
+            output_index: 0,
+            current: None,
+            next: None,
+            initialized: false,
+            eof: false,
+        })
+    }
+
+    fn source_frame(&mut self) -> Result<Option<[f32; 2]>, String> {
+        loop {
+            if let Some(frame) = self.packet.get(self.packet_pos).copied() {
+                self.packet_pos += 1;
+                return Ok(Some(frame));
+            }
+            if self.eof {
+                return Ok(None);
+            }
+            let packet = match self.format.next_packet() {
+                Ok(packet) => packet,
+                Err(Error::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    self.eof = true;
+                    return Ok(None);
+                }
+                Err(error) => return Err(format!("音源を読み取れません: {error}")),
+            };
+            if packet.track_id() != self.track_id {
+                continue;
+            }
+            let decoded = self
+                .decoder
+                .decode(&packet)
+                .map_err(|e| format!("音声をデコードできません: {e}"))?;
+            let spec = *decoded.spec();
+            let channels = spec.channels.count();
+            if !(1..=2).contains(&channels) {
+                return Err("モノラルまたはステレオの音源を選択してください".into());
+            }
+            if spec.rate == 0 || self.source_rate.is_some_and(|rate| rate != spec.rate) {
+                return Err("途中でサンプルレートが変わる音源には対応していません".into());
+            }
+            self.source_rate = Some(spec.rate);
+            let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
+            buffer.copy_interleaved_ref(decoded);
+            self.packet.clear();
+            for frame in buffer.samples().chunks_exact(channels) {
+                let pair = [frame[0], if channels == 1 { frame[0] } else { frame[1] }];
+                if !pair[0].is_finite() || !pair[1].is_finite() {
+                    return Err("音源に不正なサンプルが含まれています".into());
+                }
+                self.packet.push(pair);
+            }
+            self.packet_pos = 0;
+        }
+    }
+
+    /// Returns one stereo frame, or `None` at end of stream.
+    pub fn next_frame(&mut self) -> Result<Option<[f32; 2]>, String> {
+        if !self.initialized {
+            self.current = self.source_frame()?;
+            if self.current.is_none() {
+                return Err("音声データがありません".into());
+            }
+            self.next = self.source_frame()?;
+            self.initialized = true;
+        }
+        let rate = self.source_rate.ok_or("音声データがありません")?;
+        let numerator = u128::from(self.output_index) * u128::from(rate);
+        let target = numerator / u128::from(self.output_rate);
+        while u128::from(self.source_index) < target {
+            let Some(frame) = self.next else {
+                return Ok(None);
+            };
+            self.current = Some(frame);
+            self.source_index += 1;
+            self.next = self.source_frame()?;
+        }
+        let Some(current) = self.current else {
+            return Ok(None);
+        };
+        let next = self.next.unwrap_or(current);
+        let fraction =
+            (numerator % u128::from(self.output_rate)) as f64 / f64::from(self.output_rate);
+        let interpolate = |channel: usize| {
+            (f64::from(current[channel])
+                + (f64::from(next[channel]) - f64::from(current[channel])) * fraction)
+                as f32
+        };
+        self.output_index = self.output_index.checked_add(1).ok_or("音源が長すぎます")?;
+        Ok(Some([interpolate(0), interpolate(1)]))
+    }
+}
+
+/// Verify the complete stream with bounded memory, independent of clip duration.
+pub fn validate(path: &Path) -> Result<(), String> {
+    let mut decoder = StreamDecoder::open(path, 48_000)?;
+    while decoder.next_frame()?.is_some() {}
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wav_file(samples: &[i16], rate: u32) -> tempfile::NamedTempFile {
+        use std::io::Write;
+        let mut file = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+        let size = (samples.len() * 2) as u32;
+        file.write_all(b"RIFF").unwrap();
+        file.write_all(&(36 + size).to_le_bytes()).unwrap();
+        file.write_all(b"WAVEfmt ").unwrap();
+        file.write_all(&16_u32.to_le_bytes()).unwrap();
+        file.write_all(&1_u16.to_le_bytes()).unwrap();
+        file.write_all(&1_u16.to_le_bytes()).unwrap();
+        file.write_all(&rate.to_le_bytes()).unwrap();
+        file.write_all(&(rate * 2).to_le_bytes()).unwrap();
+        file.write_all(&2_u16.to_le_bytes()).unwrap();
+        file.write_all(&16_u16.to_le_bytes()).unwrap();
+        file.write_all(b"data").unwrap();
+        file.write_all(&size.to_le_bytes()).unwrap();
+        for sample in samples {
+            file.write_all(&sample.to_le_bytes()).unwrap();
+        }
+        file.flush().unwrap();
+        file
+    }
+
+    #[test]
+    fn streaming_resampling_matches_full_decode_across_packets_and_rates() {
+        let samples: Vec<_> = (0..10_003)
+            .map(|i| ((i * 719 % 50_000) - 25_000) as i16)
+            .collect();
+        let file = wav_file(&samples, 11_025);
+        for output_rate in [8_000, 11_025, 16_000, 48_000] {
+            let expected = crate::decode::decode(file.path(), output_rate).unwrap();
+            let mut decoder = StreamDecoder::open(file.path(), output_rate).unwrap();
+            let mut actual = Vec::new();
+            while let Some(frame) = decoder.next_frame().unwrap() {
+                actual.extend_from_slice(&frame);
+            }
+            assert_eq!(actual.len(), expected.clip.samples.len());
+            for (a, b) in actual.iter().zip(expected.clip.samples.iter()) {
+                assert!((a - b).abs() < 0.000_01, "{output_rate}: {a} != {b}");
+            }
+            assert!(decoder.next_frame().unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn empty_and_invalid_audio_are_rejected() {
+        let empty = wav_file(&[], 8_000);
+        assert!(validate(empty.path()).is_err());
+        let invalid = tempfile::NamedTempFile::new().unwrap();
+        assert!(validate(invalid.path()).is_err());
+    }
+}

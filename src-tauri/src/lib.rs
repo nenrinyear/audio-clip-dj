@@ -7,6 +7,7 @@ pub mod output_test;
 pub mod performance;
 pub mod project;
 pub mod storage;
+pub mod stream_decode;
 pub mod waveform;
 
 use project::{Page, Project};
@@ -71,7 +72,7 @@ fn import_audio(
     }
     let asset = storage::import_asset(path, Path::new(&source))?;
     let copied = path.join("assets").join(&asset);
-    if let Err(error) = decode::decode(&copied, 48000) {
+    if let Err(error) = stream_decode::validate(&copied) {
         let _ = std::fs::remove_file(copied);
         return Err(error);
     }
