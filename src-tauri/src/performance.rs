@@ -25,6 +25,7 @@ pub struct PadError {
 pub struct PerformanceStatus {
     failed: bool,
     peak: f32,
+    callback_frames: Option<u32>,
     playing: Vec<PlayingPad>,
     errors: Vec<PadError>,
 }
@@ -158,6 +159,7 @@ impl Performance {
         Ok(PerformanceStatus {
             failed: status.failed,
             peak: status.peak,
+            callback_frames: status.callback_frames,
             playing,
             errors,
         })

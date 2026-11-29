@@ -29,6 +29,7 @@ const MAX_PREPARED_SAMPLES: usize = 64 * 1024 * 1024;
 struct Telemetry {
     voices: [AtomicU64; VOICES],
     peak: AtomicU32,
+    callback_frames: AtomicU32,
     master: AtomicU32,
     bgm_gain: AtomicU32,
     effect_gain: AtomicU32,
@@ -38,6 +39,7 @@ impl Default for Telemetry {
         Self {
             voices: std::array::from_fn(|_| AtomicU64::new(0)),
             peak: AtomicU32::new(0),
+            callback_frames: AtomicU32::new(0),
             master: AtomicU32::new(1.0_f32.to_bits()),
             bgm_gain: AtomicU32::new(1.0_f32.to_bits()),
             effect_gain: AtomicU32::new(1.0_f32.to_bits()),
@@ -57,6 +59,7 @@ pub struct VoiceStatus {
 pub struct EngineStatus {
     pub failed: bool,
     pub peak: f32,
+    pub callback_frames: Option<u32>,
     pub voices: Vec<VoiceStatus>,
     pub errors: Vec<(usize, &'static str)>,
 }
@@ -318,6 +321,10 @@ impl Engine {
             .collect();
         Ok(EngineStatus {
             failed: session.failed.load(Ordering::SeqCst),
+            callback_frames: std::num::NonZeroU32::new(
+                session.telemetry.callback_frames.load(Ordering::Relaxed),
+            )
+            .map(std::num::NonZeroU32::get),
             peak: f32::from_bits(session.telemetry.peak.load(Ordering::Relaxed)),
             voices,
             errors: std::iter::from_fn(|| session.errors.pop().ok())
@@ -522,6 +529,9 @@ fn build<T: SizedSample + FromSample<f32>>(
                         }
                     }
                 }
+                telemetry
+                    .callback_frames
+                    .store((output.len() / channels) as u32, Ordering::Relaxed);
                 telemetry.peak.store(peak.to_bits(), Ordering::Relaxed);
                 let mut voices = mixer.active_voices();
                 for slot in &telemetry.voices {
