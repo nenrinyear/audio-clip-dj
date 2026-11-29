@@ -807,6 +807,75 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires BlackHole 2ch and defaults to two hours"]
+    #[cfg(target_os = "macos")]
+    fn core_audio_streamed_bgm_with_repeated_effects() {
+        use super::*;
+        let duration = std::env::var("AUDIO_CLIP_DJ_SOAK_SECONDS")
+            .map(|value| value.parse().unwrap())
+            .unwrap_or(7200);
+        let id = crate::devices::outputs()
+            .unwrap()
+            .into_iter()
+            .find(|device| device.name == "BlackHole 2ch")
+            .expect("install the BlackHole 2ch virtual output")
+            .id;
+        let monitor = crate::monitor::Monitor::default();
+        let engine = Engine::default();
+        let rate = engine.open(id, 0, monitor.halt_signal()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("loop.wav");
+        let bytes = rate * 5 * 2;
+        let mut wav = Vec::new();
+        wav.extend(b"RIFF");
+        wav.extend((36 + bytes).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16_u32.to_le_bytes());
+        wav.extend(1_u16.to_le_bytes());
+        wav.extend(1_u16.to_le_bytes());
+        wav.extend(rate.to_le_bytes());
+        wav.extend((rate * 2).to_le_bytes());
+        wav.extend(2_u16.to_le_bytes());
+        wav.extend(16_u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(bytes.to_le_bytes());
+        for sample in 0..rate * 5 {
+            let phase = (sample % 128) as f32 / 128.0 * std::f32::consts::TAU;
+            wav.extend(((phase.sin() * 1024.0) as i16).to_le_bytes());
+        }
+        std::fs::write(&path, wav).unwrap();
+        let mut pad: Pad = serde_json::from_value(serde_json::json!({
+            "name":"loop","asset":"loop.wav","kind":"bgm","key":null,"gain":1.0,
+            "startSeconds":0.0,"endSeconds":null,"looping":true,"fadeMs":500,"enabled":true
+        }))
+        .unwrap();
+        let bgm = engine.prepare(&path, &pad).unwrap();
+        let bgm_pad = pad.clone();
+        pad.kind = PadKind::Effect;
+        pad.end_seconds = Some(0.1);
+        let effect = engine.prepare(&path, &pad).unwrap();
+        let generation = engine.generation();
+        engine.resume(generation).unwrap();
+        engine.play(bgm, &bgm_pad, generation).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(duration);
+        while std::time::Instant::now() < deadline {
+            engine.play(effect, &pad, generation).unwrap();
+            thread::sleep(Duration::from_millis(250));
+            let status = engine.status().unwrap();
+            assert!(!status.failed);
+            assert!(status.errors.is_empty(), "{:?}", status.errors);
+            assert!(
+                status
+                    .voices
+                    .iter()
+                    .any(|voice| voice.id == bgm && voice.looping)
+            );
+            assert!(status.peak > 0.0);
+        }
+        engine.close();
+    }
+
+    #[test]
     fn venue_failure_stops_venue_and_latches_monitor() {
         let failed = std::sync::atomic::AtomicBool::new(false);
         let stop = crate::mixer::StopSignal::default();
