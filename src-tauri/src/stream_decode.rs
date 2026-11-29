@@ -19,6 +19,8 @@ pub struct StreamDecoder {
     track_id: u32,
     output_rate: u32,
     estimated_frames: Option<u64>,
+    expected_wav_frames: Option<u64>,
+    decoded_frames: u64,
     source_rate: Option<u32>,
     packet: Vec<[f32; 2]>,
     packet_pos: usize,
@@ -65,6 +67,11 @@ impl StreamDecoder {
                 )
                 .ok()
             });
+        let expected_wav_frames = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .filter(|extension| extension.eq_ignore_ascii_case("wav"))
+            .and(track.codec_params.n_frames);
         let decoder = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
             .map_err(|e| format!("音声デコーダーを開けません: {e}"))?;
@@ -74,6 +81,8 @@ impl StreamDecoder {
             track_id,
             output_rate,
             estimated_frames,
+            expected_wav_frames,
+            decoded_frames: 0,
             source_rate: None,
             packet: Vec::new(),
             packet_pos: 0,
@@ -102,6 +111,12 @@ impl StreamDecoder {
             let packet = match self.format.next_packet() {
                 Ok(packet) => packet,
                 Err(Error::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    if self
+                        .expected_wav_frames
+                        .is_some_and(|expected| self.decoded_frames < expected)
+                    {
+                        return Err("WAVの音声データが途中で終了しています".into());
+                    }
                     self.eof = true;
                     return Ok(None);
                 }
@@ -133,6 +148,10 @@ impl StreamDecoder {
                 }
                 self.packet.push(pair);
             }
+            self.decoded_frames = self
+                .decoded_frames
+                .checked_add(self.packet.len() as u64)
+                .ok_or("音源が長すぎます")?;
             self.packet_pos = 0;
         }
     }
