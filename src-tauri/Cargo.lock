@@ -263,6 +263,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tempfile",
  "uuid",
+ "windows",
 ]
 
 [[package]]
