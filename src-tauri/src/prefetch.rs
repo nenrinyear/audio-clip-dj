@@ -34,6 +34,10 @@ pub struct StreamReader {
     failed: Arc<AtomicU8>,
 }
 impl StreamReader {
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire) != 0
+    }
+
     pub fn length(&self) -> u64 {
         self.length
     }
@@ -85,7 +89,7 @@ impl StreamReader {
                 self.position += 1;
                 ReadResult::Frame(frame)
             }
-            None if self.failed.load(Ordering::Acquire) != 0 => ReadResult::Failed,
+            None if self.has_failed() => ReadResult::Failed,
             None => ReadResult::Underrun,
         }
     }
@@ -310,6 +314,42 @@ mod tests {
         }
         file.flush().unwrap();
         file
+    }
+
+    #[test]
+    fn failed_prefetch_rejects_bgm_switch_without_fading_current_track() {
+        use crate::mixer::{Clip, Mixer, StopSignal, Voice};
+        use std::sync::Mutex;
+
+        let file = audio();
+        let (_owner, reader) = prepare(file.path(), 8_000, 0, None, true, 2, 8).unwrap();
+        reader.failed.store(1, Ordering::Release);
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(2, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        let current = Clip {
+            samples: Arc::from([0.25; 4]),
+        };
+        mixer
+            .play(Voice::new(current, 0, 0..4, 1.0, true, true, 0), generation)
+            .unwrap();
+        let mut next = Voice::new(
+            Clip {
+                samples: Arc::from([]),
+            },
+            1,
+            0..12,
+            1.0,
+            true,
+            true,
+            2,
+        );
+        next.stream = Some(Arc::new(Mutex::new(reader)));
+        assert_eq!(mixer.play(next, generation), Err("BGM prefetch failed"));
+        let mut output = [0.0; 8];
+        mixer.render(&mut output);
+        assert_eq!(output, [0.25; 8]);
     }
 
     #[test]

@@ -431,6 +431,7 @@ fn error_code(reason: &str) -> Option<u8> {
     match reason {
         "voice limit reached" => Some(1),
         "invalid clip" => Some(2),
+        "BGM prefetch failed" => Some(4),
         _ => None,
     }
 }
@@ -439,6 +440,7 @@ fn error_message(code: u8) -> Option<&'static str> {
         1 => Some("同時再生数の上限に達しています"),
         2 => Some("音源の再生設定が不正です"),
         3 => Some("BGMの先読みが途切れたため再生を停止しました"),
+        4 => Some("BGMの先読みに失敗したため切り替えられません"),
         _ => None,
     }
 }

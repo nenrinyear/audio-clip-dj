@@ -146,7 +146,11 @@ impl Mixer {
             .position(Option::is_none)
             .ok_or("voice limit reached")?;
         if let Some(stream) = &voice.stream {
-            stream.try_lock().map_err(|_| "invalid clip")?.restart();
+            let mut reader = stream.try_lock().map_err(|_| "BGM prefetch failed")?;
+            if reader.has_failed() {
+                return Err("BGM prefetch failed");
+            }
+            reader.restart();
         }
         if voice.bgm {
             let has_bgm = self.voices.iter().flatten().any(|v| v.bgm);
