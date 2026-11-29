@@ -1,59 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { Waveform } from "./Waveform";
+import type { Pad, OutputDevice, PlaybackStatus, Project } from "./types";
 import "./App.css";
-
-type Pad = { name: string; asset: string; kind: "bgm" | "effect"; color: "neutral" | "blue" | "green" | "amber" | "red" | "purple"; key: string | null; gain: number; startSeconds: number; endSeconds: number | null; looping: boolean; repeat: "ignore" | "restart"; fadeMs: number; enabled: boolean };
-type OutputDevice = { backend: string; id: string; name: string; configurations: { channels: number; minSampleRate: number; maxSampleRate: number; sampleFormat: string }[] };
-type PlaybackStatus = { failed: boolean; peak: number; playing: { page: number; pad: number; name: string; remainingSeconds: number; looping: boolean; bgm: boolean }[] };
-type Page = { name: string; pads: (Pad | null)[] };
-type Project = { version: number; name: string; pages: Page[] };
-
-type WaveformData = { durationSeconds: number; peaks: number[] };
-function Waveform({ directory, pad, onStart, disabled }: { directory: string; pad: Pad; onStart: (seconds: number) => void; disabled: boolean }) {
-  const [waveform, setWaveform] = useState<WaveformData | null>(null);
-  const [error, setError] = useState("");
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  useEffect(() => {
-    let active = true;
-    setWaveform(null); setError("");
-    void invoke<WaveformData>("load_waveform", { directory, asset: pad.asset }).then(result => {
-      if (active) setWaveform(result);
-    }).catch(reason => { if (active) setError(String(reason)); });
-    return () => { active = false; };
-  }, [directory, pad.asset]);
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || !waveform) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const { width, height } = canvas;
-    ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = "#101b27"; ctx.fillRect(0, 0, width, height);
-    const start = Math.min(1, pad.startSeconds / waveform.durationSeconds) * width;
-    const end = Math.min(1, (pad.endSeconds ?? waveform.durationSeconds) / waveform.durationSeconds) * width;
-    ctx.fillStyle = "#203d4a"; ctx.fillRect(start, 0, Math.max(0, end - start), height);
-    ctx.strokeStyle = "#80bfb8"; ctx.lineWidth = 1;
-    ctx.beginPath();
-    waveform.peaks.forEach((peak, index) => {
-      const x = (index + 0.5) * width / waveform.peaks.length;
-      const amplitude = Math.max(1, peak * (height / 2 - 4));
-      ctx.moveTo(x, height / 2 - amplitude); ctx.lineTo(x, height / 2 + amplitude);
-    });
-    ctx.stroke();
-    ctx.fillStyle = "#f6cd77"; ctx.fillRect(start, 0, 2, height);
-  }, [waveform, pad.startSeconds, pad.endSeconds]);
-  if (error) return <p>波形を表示できません: {error}</p>;
-  if (!waveform) return <p>波形を読み込み中…</p>;
-  return <div className="waveform"><span>波形をクリックして開始位置を設定</span><canvas ref={canvasRef} width={600} height={110} aria-label="音声波形。開始位置は数値入力でも変更できます" onClick={event => {
-    if (disabled) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const position = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    const limit = Math.min(waveform.durationSeconds, pad.endSeconds ?? waveform.durationSeconds);
-    const seconds = Math.min(position * waveform.durationSeconds, Math.max(0, limit - 0.001));
-    onStart(Math.round(seconds * 1000) / 1000);
-  }} /><small>音源の長さ {waveform.durationSeconds.toFixed(2)} 秒</small></div>;
-}
 
 function App() {
   const [directory, setDirectory] = useState("");
@@ -267,40 +217,15 @@ function App() {
     });
   }
 
-  async function startAudition() {
-    if (!draft?.asset || !directory) { setMessage("試聴する音源がありません。"); return; }
-    if (!monitorDeviceId) { setMessage("試聴用機器を選択してください。"); return; }
-    if (monitorConflict) { setMessage("試聴用チャンネルは会場用と重なっています。"); return; }
-    await run(async () => {
-      await flushDraft();
-      const rate = await invoke<number>("start_audition", {
-        directory,
-        asset: draft.asset,
-        startSeconds: draft.startSeconds,
-        endSeconds: draft.endSeconds,
-        deviceId: monitorDeviceId,
-        firstChannel: monitorFirstChannel,
-        gain: monitorGain,
-      });
-      setMonitorAppliedRate(rate);
-      setMonitorActive(true);
-      setMessage(`「${draft.name}」を開始位置から試聴しています（適用 ${rate} Hz）。`);
-    });
-  }
-
-  async function stopMonitor() {
-    setMonitorActive(false);
-    await invoke("stop_monitor").catch(error => setMessage(String(error)));
-  }
-
-  /// Rehearsal/live: audition a specific pad on the monitor (Shift+click or Shift+key),
-  /// independent of the venue playback, so the operator can check a cue on headphones.
-  async function auditionPad(pageNumber: number, padNumber: number) {
-    const pad = projectRef.current?.pages[pageNumber]?.pads[padNumber];
+  async function audition(pad: Pad | null | undefined, fromDraft: boolean) {
     if (!pad?.asset || !directory) { setMessage("試聴する音源がありません。"); return; }
-    if (!monitorDeviceId) { setMessage("試聴には出力設定で試聴用機器を選んでください。"); return; }
+    if (!monitorDeviceId) {
+      setMessage(fromDraft ? "試聴用機器を選択してください。" : "試聴には出力設定で試聴用機器を選んでください。");
+      return;
+    }
     if (monitorConflict) { setMessage("試聴用チャンネルは会場用と重なっています。"); return; }
     await run(async () => {
+      if (fromDraft) await flushDraft();
       const rate = await invoke<number>("start_audition", {
         directory,
         asset: pad.asset,
@@ -312,8 +237,23 @@ function App() {
       });
       setMonitorAppliedRate(rate);
       setMonitorActive(true);
-      setMessage(`「${pad.name}」を試聴出力で再生しています（適用 ${rate} Hz）。`);
+      setMessage(fromDraft
+        ? `「${pad.name}」を開始位置から試聴しています（適用 ${rate} Hz）。`
+        : `「${pad.name}」を試聴出力で再生しています（適用 ${rate} Hz）。`);
     });
+  }
+
+  async function startAudition() {
+    await audition(draft, true);
+  }
+
+  async function stopMonitor() {
+    setMonitorActive(false);
+    await invoke("stop_monitor").catch(error => setMessage(String(error)));
+  }
+
+  async function auditionPad(pageNumber: number, padNumber: number) {
+    await audition(projectRef.current?.pages[pageNumber]?.pads[padNumber], false);
   }
 
   const [monitorActive, setMonitorActive] = useState(false);
