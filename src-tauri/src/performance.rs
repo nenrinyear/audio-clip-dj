@@ -109,17 +109,17 @@ impl Performance {
         let mut playing = Vec::new();
         for (page_index, page) in pages.iter().enumerate() {
             for (pad_index, pad) in page.iter().enumerate() {
-                if let Some((id, settings)) = pad {
-                    if let Some(voice) = status.voices.iter().find(|voice| voice.id == *id) {
-                        playing.push(PlayingPad {
-                            page: page_index,
-                            pad: pad_index,
-                            name: settings.name.clone(),
-                            remaining_seconds: voice.remaining_seconds,
-                            looping: voice.looping,
-                            bgm: voice.bgm,
-                        });
-                    }
+                if let Some((id, settings)) = pad
+                    && let Some(voice) = status.voices.iter().find(|voice| voice.id == *id)
+                {
+                    playing.push(PlayingPad {
+                        page: page_index,
+                        pad: pad_index,
+                        name: settings.name.clone(),
+                        remaining_seconds: voice.remaining_seconds,
+                        looping: voice.looping,
+                        bgm: voice.bgm,
+                    });
                 }
             }
         }

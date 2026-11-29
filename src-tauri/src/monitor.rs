@@ -44,6 +44,25 @@ enum Source {
     },
 }
 
+pub struct AuditionRequest<'a> {
+    pub directory: &'a str,
+    pub asset: &'a str,
+    pub start_seconds: f64,
+    pub end_seconds: Option<f64>,
+    pub device_id: &'a str,
+    pub first_channel: usize,
+    pub gain: f32,
+}
+
+struct StreamState {
+    signal: Arc<AtomicU64>,
+    failed: Arc<AtomicBool>,
+    finished: Arc<AtomicBool>,
+    first_channel: usize,
+    token: u64,
+    gain: f32,
+}
+
 #[derive(Default)]
 pub struct Monitor {
     generation: Arc<AtomicU64>,
@@ -89,29 +108,28 @@ impl Monitor {
 
     /// Decode a project asset and play it once on the monitor channel, from `start_seconds`
     /// to `end_seconds` (or the end of the clip). Bounded by the stop token.
-    pub fn audition(
-        &self,
-        directory: &str,
-        asset: &str,
-        start_seconds: f64,
-        end_seconds: Option<f64>,
-        device_id: &str,
-        first_channel: usize,
-        gain: f32,
-    ) -> Result<u32, String> {
-        if !crate::project::valid_asset_name(asset) {
+    pub fn audition(&self, request: AuditionRequest<'_>) -> Result<u32, String> {
+        if !crate::project::valid_asset_name(request.asset) {
             return Err("音源名が不正です".into());
         }
-        if !start_seconds.is_finite() || start_seconds < 0.0 {
+        if !request.start_seconds.is_finite() || request.start_seconds < 0.0 {
             return Err("開始位置が不正です".into());
         }
-        let path = Path::new(directory).join("assets").join(asset);
-        let request = SourceRequest::Clip {
+        let path = Path::new(request.directory)
+            .join("assets")
+            .join(request.asset);
+        let source = SourceRequest::Clip {
             path,
-            start_seconds,
-            end_seconds,
+            start_seconds: request.start_seconds,
+            end_seconds: request.end_seconds,
         };
-        self.start(request, device_id, first_channel, gain, AUDITION_TIMEOUT)
+        self.start(
+            source,
+            request.device_id,
+            request.first_channel,
+            request.gain,
+            AUDITION_TIMEOUT,
+        )
     }
 
     fn start(
@@ -145,24 +163,24 @@ impl Monitor {
         let worker_finished = finished.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         let worker = thread::spawn(move || {
-            let stream_generation = worker_generation.clone();
-            let result = open_monitor(
-                &device_id,
+            let state = StreamState {
+                signal: worker_generation.clone(),
+                failed: worker_failed,
+                finished: worker_finished,
                 first_channel,
-                request,
-                gain,
                 token,
-                stream_generation,
-                worker_failed,
-                worker_applied,
-                worker_finished,
-            );
+                gain,
+            };
+            let result = open_monitor(&device_id, request, state, worker_applied);
             match result {
                 Ok(stream) => {
                     if tx.send(Ok(())).is_err() {
                         cancel_if_current(&worker_generation, token);
                         let _ = worker_active_token.compare_exchange(
-                            token, 0, Ordering::SeqCst, Ordering::SeqCst,
+                            token,
+                            0,
+                            Ordering::SeqCst,
+                            Ordering::SeqCst,
                         );
                         drop(stream);
                         return;
@@ -180,13 +198,19 @@ impl Monitor {
                     cancel_if_current(&worker_generation, token);
                     drop(stream);
                     let _ = worker_active_token.compare_exchange(
-                        token, 0, Ordering::SeqCst, Ordering::SeqCst,
+                        token,
+                        0,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
                     );
                 }
                 Err(error) => {
                     cancel_if_current(&worker_generation, token);
                     let _ = worker_active_token.compare_exchange(
-                        token, 0, Ordering::SeqCst, Ordering::SeqCst,
+                        token,
+                        0,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
                     );
                     let _ = tx.send(Err(error));
                 }
@@ -232,19 +256,14 @@ enum SourceRequest {
 
 fn open_monitor(
     id: &str,
-    first_channel: usize,
     request: SourceRequest,
-    gain: f32,
-    token: u64,
-    signal: Arc<AtomicU64>,
-    failed: Arc<AtomicBool>,
+    state: StreamState,
     applied_rate: Arc<Mutex<Option<u32>>>,
-    finished: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String> {
     let id: cpal::DeviceId = id.parse().map_err(|e: cpal::Error| e.to_string())?;
     let host = cpal::host_from_id(id.host()).map_err(|e| e.to_string())?;
     let device = host.device_by_id(&id).ok_or("試聴機器が見つかりません")?;
-    let supported = output_config(&device, first_channel)?;
+    let supported = output_config(&device, state.first_channel)?;
     let format = supported.sample_format();
     let config: StreamConfig = supported.into();
     if config.channels < 2 || config.sample_rate == 0 {
@@ -256,11 +275,11 @@ fn open_monitor(
     let source = build_source(request, rate)?;
 
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, config, source, signal, failed, finished, first_channel, token, gain)?,
-        SampleFormat::F64 => build::<f64>(&device, config, source, signal, failed, finished, first_channel, token, gain)?,
-        SampleFormat::I16 => build::<i16>(&device, config, source, signal, failed, finished, first_channel, token, gain)?,
-        SampleFormat::I32 => build::<i32>(&device, config, source, signal, failed, finished, first_channel, token, gain)?,
-        SampleFormat::U16 => build::<u16>(&device, config, source, signal, failed, finished, first_channel, token, gain)?,
+        SampleFormat::F32 => build::<f32>(&device, config, source, state)?,
+        SampleFormat::F64 => build::<f64>(&device, config, source, state)?,
+        SampleFormat::I16 => build::<i16>(&device, config, source, state)?,
+        SampleFormat::I32 => build::<i32>(&device, config, source, state)?,
+        SampleFormat::U16 => build::<u16>(&device, config, source, state)?,
         other => return Err(format!("このサンプル形式には対応していません: {other}")),
     };
     stream.play().map_err(|e| e.to_string())?;
@@ -298,7 +317,13 @@ fn build_source(request: SourceRequest, rate: usize) -> Result<Source, String> {
     }
 }
 
-fn source_value(source: &Source, position: usize, rate: usize, enabled: bool, gain: f32) -> (f32, f32) {
+fn source_value(
+    source: &Source,
+    position: usize,
+    rate: usize,
+    enabled: bool,
+    gain: f32,
+) -> (f32, f32) {
     if !enabled || gain == 0.0 {
         return (0.0, 0.0);
     }
@@ -311,15 +336,16 @@ fn source_value(source: &Source, position: usize, rate: usize, enabled: bool, ga
             let envelope = (position as f32 / edge as f32)
                 .min(1.0)
                 .min((rate.saturating_sub(position)) as f32 / edge as f32);
-            let value = ((position as f32 * 440.0 * std::f32::consts::TAU) / rate as f32)
-                .sin()
+            let value = ((position as f32 * 440.0 * std::f32::consts::TAU) / rate as f32).sin()
                 * 0.03
                 * envelope
                 * gain;
             (value, value)
         }
         Source::Clip {
-            samples, start, end,
+            samples,
+            start,
+            end,
         } => {
             let index = start + position * 2;
             if index + 1 >= *end {
@@ -335,13 +361,16 @@ fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: StreamConfig,
     source: Source,
-    signal: Arc<AtomicU64>,
-    failed: Arc<AtomicBool>,
-    finished: Arc<AtomicBool>,
-    first_channel: usize,
-    token: u64,
-    gain: f32,
+    state: StreamState,
 ) -> Result<cpal::Stream, String> {
+    let StreamState {
+        signal,
+        failed,
+        finished,
+        first_channel,
+        token,
+        gain,
+    } = state;
     let rate = config.sample_rate as usize;
     let channels = config.channels as usize;
     let error_signal = signal.clone();
@@ -361,7 +390,10 @@ fn build<T: SizedSample + FromSample<f32>>(
                     }
                     for (index, sample) in frame.iter_mut().enumerate() {
                         *sample = T::from_sample(devices::routed_sample(
-                            index, first_channel, left, right,
+                            index,
+                            first_channel,
+                            left,
+                            right,
                         ));
                     }
                 }

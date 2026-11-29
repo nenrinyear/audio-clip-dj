@@ -97,8 +97,8 @@ pub fn decode_with_limit(
     }
     let frames = samples.len() / 2;
     let duration_seconds = frames as f64 / source_rate as f64;
-    let output_frames = ((frames as u128 * output_rate as u128 + source_rate as u128 - 1)
-        / source_rate as u128) as usize;
+    let output_frames =
+        (frames as u128 * output_rate as u128).div_ceil(source_rate as u128) as usize;
     if output_frames > max_samples / 2 {
         return Err("音源がメモリ上限を超えています".into());
     }
@@ -110,11 +110,11 @@ pub fn decode_with_limit(
             let position = frame as f64 * source_rate as f64 / output_rate as f64;
             let first = (position as usize).min(frames - 1);
             let second = (first + 1).min(frames - 1);
-            let fraction = (position - first as f64) as f32;
+            let fraction = position - first as f64;
             for channel in 0..2 {
-                let a = samples[first * 2 + channel];
-                let b = samples[second * 2 + channel];
-                out.push(a + (b - a) * fraction);
+                let a = f64::from(samples[first * 2 + channel]);
+                let b = f64::from(samples[second * 2 + channel]);
+                out.push((a + (b - a) * fraction) as f32);
             }
         }
         out

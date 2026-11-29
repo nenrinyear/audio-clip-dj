@@ -224,8 +224,7 @@ impl Engine {
         let mut voice = Voice::new(
             clip,
             index,
-            start_frames * 2,
-            end_frames * 2,
+            start_frames * 2..end_frames * 2,
             pad.gain,
             pad.looping,
             matches!(pad.kind, PadKind::Bgm),
@@ -441,7 +440,8 @@ fn build<T: SizedSample + FromSample<f32>>(
                     for sample in stereo.iter() {
                         peak = peak.max(sample.abs());
                     }
-                    for (frame, values) in chunk.chunks_mut(channels).zip(stereo.chunks_exact(2)) {
+                    for (frame, values) in chunk.chunks_mut(channels).zip(stereo.as_chunks::<2>().0)
+                    {
                         for (index, sample) in frame.iter_mut().enumerate() {
                             *sample = T::from_sample(crate::devices::routed_sample(
                                 index,

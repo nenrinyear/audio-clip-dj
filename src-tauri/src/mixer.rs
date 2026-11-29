@@ -20,16 +20,17 @@ pub struct Voice {
     pub bgm: bool,
     pub fade_frames: usize,
     pub restart_on_repeat: bool,
-    level: f32,
-    target: f32,
-    step: f32,
+    level: f64,
+    target: f64,
+    fade_start: f64,
+    fade_length: usize,
+    fade_elapsed: usize,
 }
 impl Voice {
     pub fn new(
         clip: Clip,
         id: usize,
-        start: usize,
-        end: usize,
+        range: std::ops::Range<usize>,
         gain: f32,
         looping: bool,
         bgm: bool,
@@ -38,9 +39,9 @@ impl Voice {
         Self {
             clip,
             id,
-            position: start,
-            start,
-            end,
+            position: range.start,
+            start: range.start,
+            end: range.end,
             gain,
             looping,
             bgm,
@@ -48,27 +49,25 @@ impl Voice {
             restart_on_repeat: false,
             level: 1.0,
             target: 1.0,
-            step: 0.0,
+            fade_start: 1.0,
+            fade_length: 0,
+            fade_elapsed: 0,
         }
     }
-    fn fade_to(&mut self, target: f32, frames: usize) {
+    fn fade_to(&mut self, target: f64, frames: usize) {
         self.target = target;
+        self.fade_start = self.level;
+        self.fade_length = frames;
+        self.fade_elapsed = 0;
         if frames == 0 {
             self.level = target;
-            self.step = 0.0;
-        } else {
-            self.step = (target - self.level) / frames as f32;
         }
     }
     fn advance_fade(&mut self) {
-        if self.step > 0.0 {
-            self.level = (self.level + self.step).min(self.target);
-        }
-        if self.step < 0.0 {
-            self.level = (self.level + self.step).max(self.target);
-        }
-        if self.level == self.target {
-            self.step = 0.0;
+        if self.fade_elapsed < self.fade_length {
+            self.fade_elapsed += 1;
+            let progress = self.fade_elapsed as f64 / self.fade_length as f64;
+            self.level = self.fade_start + (self.target - self.fade_start) * progress;
         }
     }
 }
@@ -110,8 +109,8 @@ impl Mixer {
         if !self.armed || self.stop.generation() != generation || self.generation != generation {
             return Err("playback stopped");
         }
-        if voice.start % 2 != 0
-            || voice.end % 2 != 0
+        if !voice.start.is_multiple_of(2)
+            || !voice.end.is_multiple_of(2)
             || voice.start >= voice.end
             || voice.end > voice.clip.samples.len()
             || voice.position != voice.start
@@ -127,7 +126,13 @@ impl Mixer {
             }
             return Err("already playing");
         }
-        if voice.bgm && self.voices.iter().flatten().any(|v| v.bgm && v.step != 0.0) {
+        if voice.bgm
+            && self
+                .voices
+                .iter()
+                .flatten()
+                .any(|v| v.bgm && v.fade_elapsed < v.fade_length)
+        {
             return Err("BGM transition in progress");
         }
         let slot = self
@@ -203,17 +208,21 @@ impl Mixer {
             self.armed = false;
             return;
         }
-        for slot in &mut self.voices {
-            if let Some(voice) = slot {
-                for frame in output.chunks_exact_mut(2) {
+        for frame in output.as_chunks_mut::<2>().0 {
+            let mut left = 0.0_f64;
+            let mut right = 0.0_f64;
+            for slot in &mut self.voices {
+                if let Some(voice) = slot {
                     if voice.level == 0.0 && voice.target == 0.0 {
-                        break;
+                        *slot = None;
+                        continue;
                     }
                     if voice.position == voice.end {
                         if voice.looping {
                             voice.position = voice.start;
                         } else {
-                            break;
+                            *slot = None;
+                            continue;
                         }
                     }
                     let group_gain = if voice.bgm {
@@ -221,21 +230,23 @@ impl Mixer {
                     } else {
                         self.effect_gain
                     };
-                    let gain = voice.gain * voice.level * group_gain * self.master;
-                    frame[0] += voice.clip.samples[voice.position] * gain;
-                    frame[1] += voice.clip.samples[voice.position + 1] * gain;
+                    let gain = f64::from(voice.gain)
+                        * voice.level
+                        * f64::from(group_gain)
+                        * f64::from(self.master);
+                    left += f64::from(voice.clip.samples[voice.position]) * gain;
+                    right += f64::from(voice.clip.samples[voice.position + 1]) * gain;
                     voice.position += 2;
                     voice.advance_fade();
-                }
-                if (!voice.looping && voice.position == voice.end)
-                    || (voice.level == 0.0 && voice.target == 0.0)
-                {
-                    *slot = None;
+                    if (!voice.looping && voice.position == voice.end)
+                        || (voice.level == 0.0 && voice.target == 0.0)
+                    {
+                        *slot = None;
+                    }
                 }
             }
-        }
-        for sample in output {
-            *sample = sample.clamp(-1.0, 1.0);
+            frame[0] = left.clamp(-1.0, 1.0) as f32;
+            frame[1] = right.clamp(-1.0, 1.0) as f32;
         }
     }
 }
@@ -249,8 +260,7 @@ mod tests {
                 samples: Arc::from([0.5, -0.5, 0.25, -0.25]),
             },
             id,
-            0,
-            4,
+            0..4,
             1.0,
             looping,
             bgm,
@@ -344,16 +354,44 @@ mod tests {
         let clip = Clip {
             samples: Arc::from([0.1, -0.1, 0.5, -0.5, 0.25, -0.25]),
         };
-        let mut effect = Voice::new(clip.clone(), 7, 2, 6, 1.0, false, false, 0);
+        let mut effect = Voice::new(clip.clone(), 7, 2..6, 1.0, false, false, 0);
         effect.restart_on_repeat = true;
         mixer.play(effect, generation).unwrap();
         let mut out = [0.0; 2];
         mixer.render(&mut out);
         assert_eq!(out, [0.5, -0.5]);
-        let mut repeated = Voice::new(clip, 7, 2, 6, 1.0, false, false, 0);
+        let mut repeated = Voice::new(clip, 7, 2..6, 1.0, false, false, 0);
         repeated.restart_on_repeat = true;
         mixer.play(repeated, generation).unwrap();
         mixer.render(&mut out);
         assert_eq!(out, [0.5, -0.5]);
+    }
+    #[test]
+    fn extreme_finite_samples_cannot_make_the_mix_nan() {
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(3, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        for (id, sample) in [(1, f32::MAX), (2, f32::MAX), (3, -f32::MAX)] {
+            let clip = Clip {
+                samples: Arc::from([sample, sample]),
+            };
+            mixer
+                .play(Voice::new(clip, id, 0..2, 1.0, false, false, 0), generation)
+                .unwrap();
+        }
+        let mut out = [0.0; 2];
+        mixer.render(&mut out);
+        assert_eq!(out, [1.0, 1.0]);
+    }
+    #[test]
+    fn long_fade_progresses_and_finishes() {
+        let mut cue = voice(1, true, true, 0);
+        cue.fade_to(0.0, 100_000_000);
+        cue.advance_fade();
+        assert!(cue.level < 1.0);
+        cue.fade_elapsed = cue.fade_length - 1;
+        cue.advance_fade();
+        assert_eq!(cue.level, 0.0);
     }
 }

@@ -135,6 +135,8 @@ fn start_monitor_test(
     state.test(&device_id, first_channel, gain)
 }
 
+// Tauri exposes these as separate invoke arguments to the frontend.
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 fn start_audition(
     directory: String,
@@ -146,15 +148,15 @@ fn start_audition(
     gain: f32,
     state: tauri::State<'_, monitor::Monitor>,
 ) -> Result<u32, String> {
-    state.audition(
-        &directory,
-        &asset,
+    state.audition(monitor::AuditionRequest {
+        directory: &directory,
+        asset: &asset,
         start_seconds,
         end_seconds,
-        &device_id,
+        device_id: &device_id,
         first_channel,
         gain,
-    )
+    })
 }
 
 #[tauri::command]

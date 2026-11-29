@@ -63,7 +63,7 @@ pub fn output_config(
     let required = first_channel
         .checked_add(2)
         .ok_or("チャンネル番号が不正です")?;
-    if first_channel % 2 != 0 || required > u16::MAX as usize {
+    if !first_channel.is_multiple_of(2) || required > u16::MAX as usize {
         return Err("ステレオのチャンネルペアを選択してください".into());
     }
     let default = device.default_output_config().map_err(|e| e.to_string())?;
@@ -104,7 +104,7 @@ pub fn check_channel_conflict(
     monitor_device: &str,
     monitor_first_channel: usize,
 ) -> Result<(), String> {
-    if monitor_first_channel % 2 != 0 {
+    if !monitor_first_channel.is_multiple_of(2) {
         return Err("ステレオのチャンネルペアを選択してください".into());
     }
     if venue_device.is_some_and(|device| device == monitor_device)
