@@ -1,6 +1,6 @@
 //! Bounded, worker-driven audio read-ahead. Never construct or drop an owner
 //! in the audio callback; the session must outlive all readers.
-use crate::stream_decode::StreamDecoder;
+use crate::stream_decode::{StreamDecoder, validated_output_frames};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
     path::{Path, PathBuf},
@@ -134,11 +134,7 @@ pub fn prepare(
     if rate == 0 || prefix_frames == 0 || queue_frames == 0 {
         return Err("先読み設定が不正です".into());
     }
-    let mut scan = StreamDecoder::open(path, rate)?;
-    let mut total = 0_u64;
-    while scan.next_frame()?.is_some() {
-        total = total.checked_add(1).ok_or("音源が長すぎます")?;
-    }
+    let total = validated_output_frames(path, rate)?;
     let end = end.unwrap_or(total);
     if start >= end || end > total {
         return Err("再生範囲が音源の長さを超えています".into());

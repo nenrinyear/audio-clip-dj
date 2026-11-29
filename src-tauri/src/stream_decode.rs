@@ -179,14 +179,28 @@ impl StreamDecoder {
     }
 }
 
-/// Verify the complete stream with bounded memory, independent of clip duration.
-pub fn validate(path: &Path) -> Result<(), String> {
-    let mut decoder = StreamDecoder::open(path, 48_000)?;
-    if decoder.source_frame()?.is_none() {
-        return Err("音声データがありません".into());
+/// Decode and validate the entire file without resampling or retaining its audio.
+pub(crate) fn validated_output_frames(path: &Path, output_rate: u32) -> Result<u64, String> {
+    let mut decoder = StreamDecoder::open(path, output_rate)?;
+    let mut frames = 0_u64;
+    while decoder.source_frame()?.is_some() {
+        // source_frame has already validated the full packet.
+        let packet_frames = decoder.packet.len() as u64;
+        frames = frames
+            .checked_add(packet_frames)
+            .ok_or("音源が長すぎます")?;
+        decoder.packet_pos = decoder.packet.len();
     }
-    while decoder.source_frame()?.is_some() {}
-    Ok(())
+    let source_rate = decoder
+        .source_rate
+        .filter(|_| frames != 0)
+        .ok_or("音声データがありません")?;
+    let frames = (u128::from(frames) * u128::from(output_rate)).div_ceil(u128::from(source_rate));
+    u64::try_from(frames).map_err(|_| "音源が長すぎます".into())
+}
+
+pub fn validate(path: &Path) -> Result<(), String> {
+    validated_output_frames(path, 48_000).map(|_| ())
 }
 
 #[cfg(test)]
