@@ -5,6 +5,7 @@ pub mod mixer;
 pub mod monitor;
 pub mod output_test;
 pub mod performance;
+pub mod prefetch;
 pub mod project;
 pub mod storage;
 pub mod stream_decode;
