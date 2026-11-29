@@ -92,12 +92,15 @@ impl Performance {
         *pads = Some(prepared);
         Ok(rate)
     }
-    pub fn resume(&self) -> Result<u64, String> {
+    pub fn generation(&self) -> u64 {
+        self.engine.generation()
+    }
+
+    pub fn resume(&self, generation: u64) -> Result<u64, String> {
         let guard = self.pads.lock().map_err(|e| e.to_string())?;
         if guard.is_none() || self.engine.failed() {
             return Err("再生の準備ができていません".into());
         }
-        let generation = self.engine.generation();
         self.engine.resume(generation)?;
         Ok(generation)
     }

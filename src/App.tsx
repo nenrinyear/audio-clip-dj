@@ -137,8 +137,8 @@ function App() {
       setMessage(String(error));
     }
   }
-  async function resumeAudio(command: "resume_performance" | "resume_preparation", expectedStopCount: number): Promise<number | null> {
-    const monitorGeneration = await invoke<number>("monitor_generation");
+  async function resumeAudio(command: "resume_performance" | "resume_preparation", expectedStopCount: number, expectedMonitorGeneration?: number): Promise<number | null> {
+    const monitorGeneration = expectedMonitorGeneration ?? await invoke<number>("monitor_generation");
     if (stopCount.current !== expectedStopCount) return null;
     const token = await invoke<number | null>(command, { monitorGeneration });
     if (stopCount.current !== expectedStopCount) { await invoke("stop_all"); return null; }
@@ -160,6 +160,8 @@ function App() {
     }
     await run(async () => {
       const initialStopCount = stopCount.current;
+      const monitorGeneration = await invoke<number>("monitor_generation");
+      if (stopCount.current !== initialStopCount) return;
       await flushDraft();
       if (stopCount.current !== initialStopCount) return;
       const devices = await invoke<OutputDevice[]>("list_outputs");
@@ -176,7 +178,10 @@ function App() {
       await invoke("set_master", { gain: master });
       await invoke("set_group_gain", { bgm: true, gain: bgmGain });
       await invoke("set_group_gain", { bgm: false, gain: effectGain });
-      const token = await resumeAudio("resume_performance", initialStopCount);
+      const token = await resumeAudio("resume_performance", initialStopCount, monitorGeneration).catch(async error => {
+        await invoke("close_performance");
+        throw error;
+      });
       if (token === null) { await invoke("close_performance"); return; }
       if (stopCount.current !== initialStopCount) { await invoke("stop_all"); await invoke("close_performance"); return; }
       generation.current = token; previousMode.current = "rehearsal"; setRecoveryPending(false); setMode("rehearsal");

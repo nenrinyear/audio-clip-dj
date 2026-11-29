@@ -231,8 +231,9 @@ fn resume_performance(
     monitor: tauri::State<'_, monitor::Monitor>,
     monitor_generation: u64,
 ) -> Result<u64, String> {
+    let generation = state.generation();
     monitor.resume(monitor_generation)?;
-    match state.resume() {
+    match state.resume(generation) {
         Ok(token) => Ok(token),
         Err(error) => {
             monitor.halt();
