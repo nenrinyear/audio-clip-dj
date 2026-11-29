@@ -144,8 +144,13 @@ impl StreamDecoder {
             if self.current.is_none() {
                 return Err("音声データがありません".into());
             }
-            self.next = self.source_frame()?;
             self.initialized = true;
+            if self.source_rate == Some(self.output_rate) {
+                return Ok(self.current.take());
+            }
+            self.next = self.source_frame()?;
+        } else if self.source_rate == Some(self.output_rate) {
+            return self.source_frame();
         }
         let rate = self.source_rate.ok_or("音声データがありません")?;
         let numerator = u128::from(self.output_index) * u128::from(rate);
