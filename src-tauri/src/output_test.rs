@@ -242,6 +242,24 @@ fn test_renderer<T: SizedSample + FromSample<f32>>(
 mod tests {
     use super::*;
     #[test]
+    fn waiting_for_test_shutdown_releases_worker_before_venue_open() {
+        let test = OutputTest::default();
+        let token = test.generation.load(Ordering::SeqCst);
+        let signal = test.generation.clone();
+        let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_released = released.clone();
+        *test.worker.lock().unwrap() = Some(std::thread::spawn(move || {
+            while signal.load(Ordering::SeqCst) == token {
+                std::thread::yield_now();
+            }
+            worker_released.store(true, Ordering::Release);
+        }));
+        test.stop_and_wait().unwrap();
+        assert!(released.load(Ordering::Acquire));
+        assert!(test.worker.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn activation_requires_the_current_uncancelled_generation() {
         let test = OutputTest::default();
         let token = test.generation.fetch_add(1, Ordering::SeqCst) + 1;
