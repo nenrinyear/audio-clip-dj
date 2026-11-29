@@ -185,6 +185,15 @@ function App() {
     const timer = window.setInterval(() => { void invoke<PlaybackStatus>("performance_status").then(status => {
       if (!active || epoch !== monitorEpoch.current) return;
       setPlayback(status);
+      if (status.errors.length) {
+        setPadErrors(current => {
+          const next = { ...current };
+          for (const error of status.errors) next[`${error.page}-${error.pad}`] = error.reason;
+          return next;
+        });
+        const error = status.errors[status.errors.length - 1];
+        setMessage(`「${error.name}」を再生できません: ${error.reason}`);
+      }
       if (status.failed) { generation.current = null; setOutputConfirmed(false); setTestPlayed(false); setMode("stopped"); setStopReason("会場出力の異常"); setMessage("出力機器に異常があります。準備画面に戻り、出力先を確認してください。"); }
     }).catch(error => { if (active && epoch === monitorEpoch.current) setMessage(String(error)); }); }, 150);
     return () => { active = false; window.clearInterval(timer); };

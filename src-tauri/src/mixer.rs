@@ -333,6 +333,22 @@ mod tests {
         assert_eq!(out, [0.5, -0.5, 0.25, -0.25]);
     }
     #[test]
+    fn failed_bgm_switch_keeps_current_bgm_playing() {
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(1, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        mixer.play(voice(1, true, true, 2), generation).unwrap();
+        assert_eq!(
+            mixer.play(voice(2, true, true, 2), generation),
+            Err("voice limit reached")
+        );
+        let mut output = [0.0; 4];
+        mixer.render(&mut output);
+        assert_eq!(output, [0.5, -0.5, 0.25, -0.25]);
+        assert_eq!(mixer.active_voices().next().unwrap().0, 1);
+    }
+    #[test]
     fn group_levels_are_independent_and_master_applies_to_both() {
         let stop = StopSignal::default();
         let mut mixer = Mixer::new(2, stop.clone());

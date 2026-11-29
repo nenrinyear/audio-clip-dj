@@ -13,10 +13,20 @@ pub struct PlayingPad {
 }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PadError {
+    page: usize,
+    pad: usize,
+    name: String,
+    reason: String,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PerformanceStatus {
     failed: bool,
     peak: f32,
     playing: Vec<PlayingPad>,
+    errors: Vec<PadError>,
 }
 
 type PreparedPads = Vec<Vec<Option<(usize, Pad)>>>;
@@ -123,10 +133,29 @@ impl Performance {
                 }
             }
         }
+        let errors = status
+            .errors
+            .iter()
+            .filter_map(|(id, reason)| {
+                pages.iter().enumerate().find_map(|(page, pads)| {
+                    pads.iter().enumerate().find_map(|(pad, item)| {
+                        item.as_ref()
+                            .filter(|(index, _)| index == id)
+                            .map(|(_, settings)| PadError {
+                                page,
+                                pad,
+                                name: settings.name.clone(),
+                                reason: (*reason).to_string(),
+                            })
+                    })
+                })
+            })
+            .collect();
         Ok(PerformanceStatus {
             failed: status.failed,
             peak: status.peak,
             playing,
+            errors,
         })
     }
     pub fn stop_bgm(&self, generation: u64) -> Result<(), String> {

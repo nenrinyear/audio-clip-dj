@@ -57,6 +57,7 @@ pub struct EngineStatus {
     pub failed: bool,
     pub peak: f32,
     pub voices: Vec<VoiceStatus>,
+    pub errors: Vec<(usize, &'static str)>,
 }
 
 enum Command {
@@ -66,6 +67,7 @@ enum Command {
 }
 struct Session {
     commands: Producer<Command>,
+    errors: Consumer<(usize, u8, u64)>,
     stop: StopSignal,
     alive: Arc<AtomicBool>,
     failed: Arc<AtomicBool>,
@@ -93,6 +95,7 @@ impl Engine {
         let mut session = self.session.lock().map_err(|e| e.to_string())?;
         *session = None;
         let (producer, consumer) = RingBuffer::new(QUEUE);
+        let (error_producer, error_consumer) = RingBuffer::new(QUEUE);
         let stop = self.stop.clone();
         let thread_stop = stop.clone();
         let alive = Arc::new(AtomicBool::new(true));
@@ -107,6 +110,7 @@ impl Engine {
                 &id,
                 first_channel,
                 consumer,
+                error_producer,
                 thread_stop,
                 thread_failed,
                 thread_telemetry,
@@ -138,6 +142,7 @@ impl Engine {
         };
         *session = Some(Session {
             commands: producer,
+            errors: error_consumer,
             stop,
             alive,
             failed,
@@ -274,8 +279,8 @@ impl Engine {
         Ok(())
     }
     pub fn status(&self) -> Result<EngineStatus, String> {
-        let guard = self.session.lock().map_err(|e| e.to_string())?;
-        let session = guard.as_ref().ok_or("出力が開始されていません")?;
+        let mut guard = self.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_mut().ok_or("出力が開始されていません")?;
         let voices = session
             .telemetry
             .voices
@@ -297,6 +302,13 @@ impl Engine {
             failed: session.failed.load(Ordering::SeqCst),
             peak: f32::from_bits(session.telemetry.peak.load(Ordering::Relaxed)),
             voices,
+            errors: std::iter::from_fn(|| session.errors.pop().ok())
+                .filter_map(|(id, code, generation)| {
+                    (generation == session.stop.generation())
+                        .then(|| error_message(code).map(|message| (id, message)))
+                        .flatten()
+                })
+                .collect(),
         })
     }
     pub fn stop(&self) {
@@ -322,10 +334,27 @@ impl Engine {
     }
 }
 
+// Repeated pads, discarded crossfade requests and stale commands are intentional no-ops.
+fn error_code(reason: &str) -> Option<u8> {
+    match reason {
+        "voice limit reached" => Some(1),
+        "invalid clip" => Some(2),
+        _ => None,
+    }
+}
+fn error_message(code: u8) -> Option<&'static str> {
+    match code {
+        1 => Some("同時再生数の上限に達しています"),
+        2 => Some("音源の再生設定が不正です"),
+        _ => None,
+    }
+}
+
 fn open_stream(
     id: &str,
     first_channel: usize,
     commands: Consumer<Command>,
+    errors: Producer<(usize, u8, u64)>,
     stop: StopSignal,
     failed: Arc<AtomicBool>,
     telemetry: Arc<Telemetry>,
@@ -345,6 +374,7 @@ fn open_stream(
             &device,
             config,
             commands,
+            errors,
             stop,
             failed,
             telemetry,
@@ -354,6 +384,7 @@ fn open_stream(
             &device,
             config,
             commands,
+            errors,
             stop,
             failed,
             telemetry,
@@ -363,6 +394,7 @@ fn open_stream(
             &device,
             config,
             commands,
+            errors,
             stop,
             failed,
             telemetry,
@@ -372,6 +404,7 @@ fn open_stream(
             &device,
             config,
             commands,
+            errors,
             stop,
             failed,
             telemetry,
@@ -381,6 +414,7 @@ fn open_stream(
             &device,
             config,
             commands,
+            errors,
             stop,
             failed,
             telemetry,
@@ -396,6 +430,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: StreamConfig,
     mut commands: Consumer<Command>,
+    mut errors: Producer<(usize, u8, u64)>,
     stop: StopSignal,
     failed: Arc<AtomicBool>,
     telemetry: Arc<Telemetry>,
@@ -417,7 +452,12 @@ fn build<T: SizedSample + FromSample<f32>>(
                             let _ = mixer.resume(generation);
                         }
                         Command::Play(voice, generation) => {
-                            let _ = mixer.play(voice, generation);
+                            let id = voice.id;
+                            if let Err(reason) = mixer.play(voice, generation)
+                                && let Some(code) = error_code(reason)
+                            {
+                                let _ = errors.push((id, code, generation));
+                            }
                         }
                         Command::StopBgm(generation) => mixer.stop_bgm(generation),
                     }
@@ -470,4 +510,22 @@ fn build<T: SizedSample + FromSample<f32>>(
             None,
         )
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{error_code, error_message};
+
+    #[test]
+    fn mixer_rejections_report_failures_but_ignore_expected_noops() {
+        assert!(error_message(error_code("voice limit reached").unwrap()).is_some());
+        assert!(error_message(error_code("invalid clip").unwrap()).is_some());
+        for reason in [
+            "already playing",
+            "BGM transition in progress",
+            "playback stopped",
+        ] {
+            assert!(error_code(reason).is_none());
+        }
+    }
 }
