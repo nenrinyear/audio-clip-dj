@@ -234,8 +234,31 @@ pub(crate) fn prepare_validated(
         stop,
         worker: Some(worker),
     };
-    match rx.recv_timeout(Duration::from_secs(30)) {
-        Ok(Ok(())) => Ok((
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let ready = loop {
+        let error = if cancelled() {
+            Some("先読みを中止しました")
+        } else if std::time::Instant::now() >= deadline {
+            Some("先読みの準備がタイムアウトしました")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            owner.stop.store(true, Ordering::Release);
+            // A decoder blocked in I/O must not hold up the operator.
+            drop(owner.worker.take());
+            return Err(error.into());
+        }
+        match rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(result) => break result,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("先読みが異常終了しました".into());
+            }
+        }
+    };
+    match ready {
+        Ok(()) => Ok((
             owner,
             StreamReader {
                 prefix: prefix.into(),
@@ -250,12 +273,7 @@ pub(crate) fn prepare_validated(
                 failed,
             },
         )),
-        Ok(Err(error)) => Err(error),
-        Err(_) => {
-            owner.stop.store(true, Ordering::Release);
-            drop(owner.worker.take());
-            Err("先読みの準備がタイムアウトしました".into())
-        }
+        Err(error) => Err(error),
     }
 }
 
