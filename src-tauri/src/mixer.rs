@@ -1,6 +1,7 @@
 //! Fixed-capacity stereo mixer. Clips are decoded before reaching the audio thread.
+use crate::prefetch::{ReadResult, StreamReader};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -11,6 +12,7 @@ pub struct Clip {
 
 pub struct Voice {
     pub clip: Clip,
+    pub stream: Option<Arc<Mutex<StreamReader>>>,
     pub id: usize,
     pub position: usize,
     pub start: usize,
@@ -38,6 +40,7 @@ impl Voice {
     ) -> Self {
         Self {
             clip,
+            stream: None,
             id,
             position: range.start,
             start: range.start,
@@ -91,6 +94,7 @@ pub struct Mixer {
     bgm_gain: f32,
     effect_gain: f32,
     armed: bool,
+    stream_error: Option<usize>,
 }
 impl Mixer {
     pub fn new(capacity: usize, stop: StopSignal) -> Self {
@@ -103,6 +107,7 @@ impl Mixer {
             bgm_gain: 1.0,
             effect_gain: 1.0,
             armed: false,
+            stream_error: None,
         }
     }
     pub fn play(&mut self, mut voice: Voice, generation: u64) -> Result<(), &'static str> {
@@ -112,7 +117,7 @@ impl Mixer {
         if !voice.start.is_multiple_of(2)
             || !voice.end.is_multiple_of(2)
             || voice.start >= voice.end
-            || voice.end > voice.clip.samples.len()
+            || (voice.stream.is_none() && voice.end > voice.clip.samples.len())
             || voice.position != voice.start
             || !voice.gain.is_finite()
             || !(0.0..=1.0).contains(&voice.gain)
@@ -140,6 +145,9 @@ impl Mixer {
             .iter()
             .position(Option::is_none)
             .ok_or("voice limit reached")?;
+        if let Some(stream) = &voice.stream {
+            stream.try_lock().map_err(|_| "invalid clip")?.restart();
+        }
         if voice.bgm {
             let has_bgm = self.voices.iter().flatten().any(|v| v.bgm);
             if has_bgm {
@@ -199,6 +207,9 @@ impl Mixer {
             )
         })
     }
+    pub fn take_stream_error(&mut self) -> Option<usize> {
+        self.stream_error.take()
+    }
     pub fn render(&mut self, output: &mut [f32]) {
         output.fill(0.0);
         let generation = self.stop.generation();
@@ -234,8 +245,24 @@ impl Mixer {
                         * voice.level
                         * f64::from(group_gain)
                         * f64::from(self.master);
-                    left += f64::from(voice.clip.samples[voice.position]) * gain;
-                    right += f64::from(voice.clip.samples[voice.position + 1]) * gain;
+                    let [sample_left, sample_right] = if let Some(stream) = &voice.stream {
+                        let result = stream.try_lock().ok().map(|mut reader| reader.next_frame());
+                        match result {
+                            Some(ReadResult::Frame(frame)) => frame,
+                            _ => {
+                                self.stream_error = Some(voice.id);
+                                *slot = None;
+                                continue;
+                            }
+                        }
+                    } else {
+                        [
+                            voice.clip.samples[voice.position],
+                            voice.clip.samples[voice.position + 1],
+                        ]
+                    };
+                    left += f64::from(sample_left) * gain;
+                    right += f64::from(sample_right) * gain;
                     voice.position += 2;
                     voice.advance_fade();
                     if (!voice.looping && voice.position == voice.end)

@@ -3,6 +3,7 @@ use crate::{
     decode,
     mixer::{Clip, Mixer, StopSignal, Voice},
     monitor::HaltSignal,
+    prefetch::{self, StreamOwner, StreamReader},
     project::{Pad, PadKind, RepeatAction},
 };
 use cpal::{
@@ -69,6 +70,13 @@ enum Command {
     Play(Voice, u64),
     StopBgm(u64),
 }
+struct PreparedClip {
+    clip: Clip,
+    stream: Option<Arc<Mutex<StreamReader>>>,
+    range: std::ops::Range<usize>,
+    samples_reserved: usize,
+    _owner: Option<StreamOwner>,
+}
 struct Session {
     commands: Producer<Command>,
     errors: Consumer<(usize, u8, u64)>,
@@ -79,7 +87,7 @@ struct Session {
     rate: u32,
     device_id: String,
     first_channel: usize,
-    clips: Vec<Clip>,
+    clips: Vec<PreparedClip>,
     telemetry: Arc<Telemetry>,
 }
 impl Drop for Session {
@@ -180,22 +188,61 @@ impl Engine {
         if session.failed.load(Ordering::SeqCst) {
             return Err("出力機器に異常があります".into());
         }
-        let used: usize = session.clips.iter().map(|clip| clip.samples.len()).sum();
+        let used: usize = session.clips.iter().map(|clip| clip.samples_reserved).sum();
         let remaining = MAX_PREPARED_SAMPLES.saturating_sub(used);
         if remaining < 2 {
             return Err("音源を準備するためのメモリ上限に達しました".into());
         }
-        let clip = decode::decode_with_limit(path, session.rate, remaining)?.clip;
-        let total = clip.samples.len() / 2;
         let start = (pad.start_seconds * session.rate as f64).floor() as usize;
         let end = pad
             .end_seconds
-            .map(|value| (value * session.rate as f64).floor() as usize)
-            .unwrap_or(total);
-        if start >= end || end > total {
-            return Err("再生範囲が音源の長さを超えています".into());
-        }
-        session.clips.push(clip);
+            .map(|value| (value * session.rate as f64).floor() as usize);
+        let prepared = if matches!(pad.kind, PadKind::Bgm) {
+            let prefix = session.rate as usize;
+            let queue = prefix * 3;
+            // Each queue entry carries an epoch and a stereo frame (16 bytes).
+            let reserved = prefix * 2 + queue * 4;
+            if reserved > remaining {
+                return Err("音源を準備するためのメモリ上限に達しました".into());
+            }
+            let (owner, reader) = prefetch::prepare(
+                path,
+                session.rate,
+                start as u64,
+                end.map(|value| value as u64),
+                pad.looping,
+                prefix,
+                queue,
+            )?;
+            let samples = usize::try_from(reader.length())
+                .ok()
+                .and_then(|value| value.checked_mul(2))
+                .ok_or("音源が長すぎます")?;
+            PreparedClip {
+                clip: Clip {
+                    samples: Arc::from([]),
+                },
+                stream: Some(Arc::new(Mutex::new(reader))),
+                range: 0..samples,
+                samples_reserved: reserved,
+                _owner: Some(owner),
+            }
+        } else {
+            let clip = decode::decode_with_limit(path, session.rate, remaining)?.clip;
+            let total = clip.samples.len() / 2;
+            let end = end.unwrap_or(total);
+            if start >= end || end > total {
+                return Err("再生範囲が音源の長さを超えています".into());
+            }
+            PreparedClip {
+                samples_reserved: clip.samples.len(),
+                clip,
+                stream: None,
+                range: start * 2..end * 2,
+                _owner: None,
+            }
+        };
+        session.clips.push(prepared);
         Ok(session.clips.len() - 1)
     }
     pub fn resume(&self, generation: u64) -> Result<(), String> {
@@ -226,36 +273,21 @@ impl Engine {
         {
             return Err("パッド設定が不正です".into());
         }
-        let clip = session
-            .clips
-            .get(index)
-            .ok_or("音源が準備されていません")?
-            .clone();
-        let total_frames = clip.samples.len() / 2;
-        let start_frames = (pad.start_seconds * session.rate as f64).floor() as usize;
-        let end_frames = match pad.end_seconds {
-            Some(end) if end.is_finite() && end >= 0.0 => {
-                (end * session.rate as f64).floor() as usize
-            }
-            Some(_) => return Err("終了位置が不正です".into()),
-            None => total_frames,
-        };
-        if start_frames >= end_frames || end_frames > total_frames {
-            return Err("再生範囲が音源の長さを超えています".into());
-        }
+        let prepared = session.clips.get(index).ok_or("音源が準備されていません")?;
         let fade_frames = (u64::from(pad.fade_ms) * u64::from(session.rate) / 1000) as usize;
         if session.stop.generation() != generation {
             return Err("停止後の操作です".into());
         }
         let mut voice = Voice::new(
-            clip,
+            prepared.clip.clone(),
             index,
-            start_frames * 2..end_frames * 2,
+            prepared.range.clone(),
             pad.gain,
             pad.looping,
             matches!(pad.kind, PadKind::Bgm),
             fade_frames,
         );
+        voice.stream = prepared.stream.clone();
         voice.restart_on_repeat = matches!(pad.repeat, RepeatAction::Restart);
         session
             .commands
@@ -371,6 +403,7 @@ fn error_message(code: u8) -> Option<&'static str> {
     match code {
         1 => Some("同時再生数の上限に達しています"),
         2 => Some("音源の再生設定が不正です"),
+        3 => Some("BGMの先読みが途切れたため再生を停止しました"),
         _ => None,
     }
 }
@@ -511,6 +544,9 @@ fn build<T: SizedSample + FromSample<f32>>(
                     let frames = chunk.len() / channels;
                     let stereo = &mut buffer[..frames * 2];
                     mixer.render(stereo);
+                    if let Some(id) = mixer.take_stream_error() {
+                        let _ = errors.push((id, 3, stop.generation()));
+                    }
                     if failed.load(Ordering::SeqCst) {
                         stereo.fill(0.0);
                     }

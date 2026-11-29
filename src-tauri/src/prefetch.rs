@@ -34,9 +34,16 @@ pub struct StreamReader {
     failed: Arc<AtomicU8>,
 }
 impl StreamReader {
+    pub fn length(&self) -> u64 {
+        self.length
+    }
+
     /// Restart at the prepared beginning without opening or decoding a file.
     /// Old queue entries are discarded incrementally while the prefix plays.
     pub fn restart(&mut self) {
+        if self.position == 0 && self.epoch == 1 {
+            return;
+        }
         self.position = 0;
         self.pending = None;
         self.epoch = self.epoch.wrapping_add(1);
@@ -296,6 +303,38 @@ mod tests {
         }
         file.flush().unwrap();
         file
+    }
+
+    #[test]
+    fn venue_mixer_reads_prefix_and_queue_and_stops_on_generation_change() {
+        use crate::mixer::{Clip, Mixer, StopSignal, Voice};
+        use std::sync::Mutex;
+
+        let file = audio();
+        let (_owner, reader) = prepare(file.path(), 8_000, 1, Some(5), false, 2, 8).unwrap();
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(2, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        let mut voice = Voice::new(
+            Clip {
+                samples: Arc::from([]),
+            },
+            0,
+            0..8,
+            1.0,
+            false,
+            true,
+            0,
+        );
+        voice.stream = Some(Arc::new(Mutex::new(reader)));
+        mixer.play(voice, generation).unwrap();
+        let mut output = [0.0; 6];
+        mixer.render(&mut output);
+        assert_eq!(output, [0.125, 0.125, 0.25, 0.25, 0.375, 0.375]);
+        stop.stop();
+        mixer.render(&mut output);
+        assert_eq!(output, [0.0; 6]);
     }
 
     #[test]
