@@ -49,6 +49,7 @@ function App() {
   const generation = useRef<number | null>(null);
   const stopCount = useRef(0);
   const monitorEpoch = useRef(0);
+  const auditionEpoch = useRef(0);
   const page = project?.pages[pageIndex];
   contextRef.current = { directory, page: pageIndex, selected };
 
@@ -96,6 +97,7 @@ function App() {
   }, [draft, saveState]);
 
   async function stopAll() {
+    auditionEpoch.current += 1;
     endOutputTest();
     stopCount.current += 1;
     setStopReason("操作者による全停止");
@@ -103,10 +105,7 @@ function App() {
     setMode(current => current === "prepare" ? current : "stopped");
     setMonitorActive(false);
     setPadErrors({});
-    await Promise.all([
-      invoke("stop_all").catch(error => setMessage(String(error))),
-      invoke("stop_monitor").catch(() => {}),
-    ]);
+    await invoke("stop_all").catch(error => setMessage(String(error)));
   }
   async function playPad(pageNumber: number, padNumber: number) {
     const token = generation.current;
@@ -288,8 +287,12 @@ function App() {
       return;
     }
     if (monitorConflict) { setMessage("試聴用チャンネルは会場用と重なっています。"); return; }
+    const epoch = auditionEpoch.current;
     await run(async () => {
+      const token = await invoke<number>("monitor_generation");
+      if (epoch !== auditionEpoch.current) return;
       if (fromDraft) await flushDraft();
+      if (epoch !== auditionEpoch.current) return;
       const rate = await invoke<number>("start_audition", {
         directory,
         asset: pad.asset,
@@ -298,7 +301,11 @@ function App() {
         deviceId: monitorDeviceId,
         firstChannel: monitorFirstChannel,
         gain: monitorGain,
+        generation: token,
+        venueDeviceId: outputId || null,
+        venueFirstChannel: firstChannel,
       });
+      if (epoch !== auditionEpoch.current) return;
       setMonitorAppliedRate(rate);
       setMonitorActive(true);
       setMessage(fromDraft
@@ -312,6 +319,7 @@ function App() {
   }
 
   async function stopMonitor() {
+    auditionEpoch.current += 1;
     setMonitorActive(false);
     await invoke("stop_monitor").catch(error => setMessage(String(error)));
   }

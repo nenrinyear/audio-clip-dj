@@ -73,6 +73,8 @@ struct Session {
     failed: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
     rate: u32,
+    device_id: String,
+    first_channel: usize,
     clips: Vec<Clip>,
     telemetry: Arc<Telemetry>,
 }
@@ -105,9 +107,10 @@ impl Engine {
         let telemetry = Arc::new(Telemetry::default());
         let thread_telemetry = telemetry.clone();
         let (tx, rx) = mpsc::sync_channel(1);
+        let worker_device_id = id.clone();
         let worker = thread::spawn(move || {
             match open_stream(
-                &id,
+                &worker_device_id,
                 first_channel,
                 consumer,
                 error_producer,
@@ -148,10 +151,18 @@ impl Engine {
             failed,
             worker: Some(worker),
             rate,
+            device_id: id,
+            first_channel,
             clips: Vec::new(),
             telemetry,
         });
         Ok(rate)
+    }
+    pub fn routing(&self) -> Result<Option<(String, usize)>, String> {
+        let guard = self.session.lock().map_err(|e| e.to_string())?;
+        Ok(guard
+            .as_ref()
+            .map(|session| (session.device_id.clone(), session.first_channel)))
     }
     pub fn prepare(&self, path: &Path, pad: &Pad) -> Result<usize, String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;

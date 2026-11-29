@@ -48,6 +48,7 @@ pub struct AuditionRequest<'a> {
     pub device_id: &'a str,
     pub first_channel: usize,
     pub gain: f32,
+    pub generation: u64,
 }
 
 struct StreamState {
@@ -79,6 +80,10 @@ fn cancel_if_current(generation: &AtomicU64, token: u64) {
 }
 
 impl Monitor {
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
     pub fn stop(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
@@ -99,6 +104,7 @@ impl Monitor {
             first_channel,
             gain,
             Duration::from_secs(5),
+            None,
         )
     }
 
@@ -125,6 +131,7 @@ impl Monitor {
             request.first_channel,
             request.gain,
             AUDITION_TIMEOUT,
+            Some(request.generation),
         )
     }
 
@@ -135,14 +142,27 @@ impl Monitor {
         first_channel: usize,
         gain: f32,
         timeout: Duration,
+        expected_generation: Option<u64>,
     ) -> Result<u32, String> {
         if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
             return Err("試聴音量が不正です".into());
         }
-        let token = self
-            .generation
-            .fetch_add(1, Ordering::SeqCst)
-            .wrapping_add(1);
+        let token = match expected_generation {
+            Some(expected) => self
+                .generation
+                .compare_exchange(
+                    expected,
+                    expected.wrapping_add(1),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .map(|_| expected.wrapping_add(1))
+                .map_err(|_| "全停止後の試聴指示は無効です")?,
+            None => self
+                .generation
+                .fetch_add(1, Ordering::SeqCst)
+                .wrapping_add(1),
+        };
         let _guard = self.start_lock.lock().map_err(|e| e.to_string())?;
         if self.generation.load(Ordering::SeqCst) != token {
             return Err("試聴の開始中に停止しました".into());
@@ -467,6 +487,24 @@ mod tests {
         );
         drop(source);
         drop(owner);
+    }
+
+    #[test]
+    fn pending_audition_is_rejected_after_stop() {
+        let monitor = Monitor::default();
+        let generation = monitor.generation();
+        monitor.stop();
+        let error = monitor
+            .start(
+                SourceRequest::Tone,
+                "",
+                0,
+                1.0,
+                Duration::from_millis(1),
+                Some(generation),
+            )
+            .unwrap_err();
+        assert_eq!(error, "全停止後の試聴指示は無効です");
     }
 
     #[test]

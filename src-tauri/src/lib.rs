@@ -169,8 +169,21 @@ async fn start_audition(
     device_id: String,
     first_channel: usize,
     gain: f32,
+    generation: u64,
+    venue_device_id: Option<String>,
+    venue_first_channel: usize,
     state: tauri::State<'_, monitor::Monitor>,
+    performance: tauri::State<'_, performance::Performance>,
 ) -> Result<u32, String> {
+    devices::check_channel_conflict(
+        venue_device_id.as_deref(),
+        venue_first_channel,
+        &device_id,
+        first_channel,
+    )?;
+    if let Some((venue, channel)) = performance.routing()? {
+        devices::check_channel_conflict(Some(&venue), channel, &device_id, first_channel)?;
+    }
     state.audition(monitor::AuditionRequest {
         directory: &directory,
         asset: &asset,
@@ -179,7 +192,13 @@ async fn start_audition(
         device_id: &device_id,
         first_channel,
         gain,
+        generation,
     })
+}
+
+#[tauri::command]
+fn monitor_generation(state: tauri::State<'_, monitor::Monitor>) -> u64 {
+    state.generation()
 }
 
 #[tauri::command]
@@ -227,9 +246,11 @@ fn stop_bgm(
 fn stop_all(
     state: tauri::State<'_, performance::Performance>,
     test: tauri::State<'_, output_test::OutputTest>,
+    monitor: tauri::State<'_, monitor::Monitor>,
 ) {
     state.stop();
     test.stop();
+    monitor.stop();
 }
 #[tauri::command]
 fn close_performance(state: tauri::State<'_, performance::Performance>) {
@@ -282,6 +303,7 @@ pub fn run() {
             check_monitor_conflict,
             start_monitor_test,
             start_audition,
+            monitor_generation,
             stop_monitor,
             monitor_status,
             prepare_performance,

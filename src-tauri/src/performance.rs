@@ -36,6 +36,9 @@ pub struct Performance {
     pads: Mutex<Option<PreparedPads>>,
 }
 impl Performance {
+    pub fn routing(&self) -> Result<Option<(String, usize)>, String> {
+        self.engine.routing()
+    }
     pub fn prepare(
         &self,
         directory: &str,
