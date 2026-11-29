@@ -239,12 +239,17 @@ async fn prepare_performance(
     directory: String,
     device_id: String,
     first_channel: usize,
-    state: tauri::State<'_, performance::Performance>,
-    test: tauri::State<'_, output_test::OutputTest>,
-    monitor: tauri::State<'_, monitor::Monitor>,
+    app: tauri::AppHandle,
 ) -> Result<u32, String> {
-    test.stop_and_wait()?;
-    state.prepare(&directory, device_id, first_channel, monitor.halt_signal())
+    tauri::async_runtime::spawn_blocking(move || {
+        let test = app.state::<output_test::OutputTest>();
+        let monitor = app.state::<monitor::Monitor>();
+        let state = app.state::<performance::Performance>();
+        test.stop_and_wait()?;
+        state.prepare(&directory, device_id, first_channel, monitor.halt_signal())
+    })
+    .await
+    .map_err(|error| format!("再生の準備を完了できません: {error}"))?
 }
 #[tauri::command]
 fn resume_performance(

@@ -172,6 +172,7 @@ function App() {
         throw new Error("保存した会場出力が見つかりません。出力機器を確認してください。");
       }
       setShowOutputs(false);
+      setMessage("会場出力と音源を準備しています…");
       const rate = await invoke<number>("prepare_performance", { directory, deviceId: outputId, firstChannel });
       setAppliedRate(rate);
       if (stopCount.current !== initialStopCount) { await invoke("close_performance"); return; }
@@ -184,7 +185,7 @@ function App() {
       });
       if (token === null) { await invoke("close_performance"); return; }
       if (stopCount.current !== initialStopCount) { await invoke("stop_all"); await invoke("close_performance"); return; }
-      generation.current = token; previousMode.current = "rehearsal"; setRecoveryPending(false); setMode("rehearsal");
+      generation.current = token; previousMode.current = "rehearsal"; setRecoveryPending(false); setMessage(""); setMode("rehearsal");
     });
   }
   async function resumePerformance() {
