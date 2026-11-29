@@ -138,9 +138,17 @@ function App() {
   async function startPerformance() {
     if (!outputId) { setMessage("出力機器を選択してください。"); return; }
     await run(async () => {
-      await flushDraft();
-      setShowOutputs(false);
       const initialStopCount = stopCount.current;
+      await flushDraft();
+      if (stopCount.current !== initialStopCount) return;
+      const devices = await invoke<OutputDevice[]>("list_outputs");
+      if (stopCount.current !== initialStopCount) return;
+      setOutputs(devices);
+      if (!devices.some(device => device.id === outputId)) {
+        setShowOutputs(true);
+        throw new Error("保存した会場出力が見つかりません。出力機器を確認してください。");
+      }
+      setShowOutputs(false);
       const rate = await invoke<number>("prepare_performance", { directory, deviceId: outputId, firstChannel });
       setAppliedRate(rate);
       if (stopCount.current !== initialStopCount) { await invoke("close_performance"); return; }
@@ -148,7 +156,7 @@ function App() {
       await invoke("set_group_gain", { bgm: true, gain: bgmGain });
       await invoke("set_group_gain", { bgm: false, gain: effectGain });
       const token = await resumeAudio("resume_performance", initialStopCount);
-      if (token === null) return;
+      if (token === null) { await invoke("close_performance"); return; }
       if (stopCount.current !== initialStopCount) { await invoke("stop_all"); await invoke("close_performance"); return; }
       generation.current = token; previousMode.current = "rehearsal"; setMode("rehearsal");
     });
