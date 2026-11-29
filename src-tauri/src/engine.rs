@@ -761,6 +761,50 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_callback_silences_first_buffer_after_return() {
+        use super::*;
+
+        let (mut commands, consumer) = RingBuffer::new(4);
+        let (errors, _) = RingBuffer::new(4);
+        let stop = StopSignal::default();
+        let monitor = crate::monitor::Monitor::default();
+        let failed = Arc::new(AtomicBool::new(false));
+        let mut render = output_renderer::<f32>(
+            2,
+            consumer,
+            errors,
+            stop.clone(),
+            monitor.halt_signal(),
+            failed.clone(),
+            Arc::new(Telemetry::default()),
+            0,
+        );
+        let generation = stop.generation();
+        let clip = Clip {
+            samples: Arc::from([0.25; 4]),
+        };
+        assert!(commands.push(Command::Resume(generation)).is_ok());
+        assert!(
+            commands
+                .push(Command::Play(
+                    Voice::new(clip, 0, 0..4, 1.0, true, true, 0),
+                    generation,
+                ))
+                .is_ok()
+        );
+
+        let mut buffer = [0.0; 4];
+        render(&mut buffer);
+        assert_eq!(buffer, [0.25; 4]);
+        thread::sleep(Duration::from_millis(1100));
+        render(&mut buffer);
+        assert_eq!(buffer, [0.0; 4]);
+        assert!(failed.load(Ordering::SeqCst));
+        assert_ne!(generation, stop.generation());
+        assert_eq!(monitor.generation() & 1, 1);
+    }
+
+    #[test]
     fn venue_failure_stops_venue_and_latches_monitor() {
         let failed = std::sync::atomic::AtomicBool::new(false);
         let stop = crate::mixer::StopSignal::default();
