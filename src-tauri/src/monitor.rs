@@ -5,8 +5,8 @@
 //! stop generation and failure flag, so a monitor disconnect stops only the monitor
 //! while a healthy venue output keeps playing.
 use crate::{
-    decode,
     devices::{self, output_config},
+    prefetch::{self, ReadResult, StreamOwner, StreamReader},
 };
 use cpal::{
     FromSample, SampleFormat, SizedSample, StreamConfig,
@@ -34,14 +34,10 @@ pub struct MonitorStatus {
     pub applied_rate: Option<u32>,
 }
 
-/// What the monitor stream plays. Clip samples are already resampled to the device rate.
+/// Audio sources are prepared away from the realtime callback.
 enum Source {
     Tone,
-    Clip {
-        samples: Arc<[f32]>,
-        start: usize,
-        end: usize,
-    },
+    Clip(StreamReader),
 }
 
 pub struct AuditionRequest<'a> {
@@ -173,7 +169,7 @@ impl Monitor {
             };
             let result = open_monitor(&device_id, request, state, worker_applied);
             match result {
-                Ok(stream) => {
+                Ok((stream, owner)) => {
                     if tx.send(Ok(())).is_err() {
                         cancel_if_current(&worker_generation, token);
                         let _ = worker_active_token.compare_exchange(
@@ -197,6 +193,7 @@ impl Monitor {
                     }
                     cancel_if_current(&worker_generation, token);
                     drop(stream);
+                    drop(owner);
                     let _ = worker_active_token.compare_exchange(
                         token,
                         0,
@@ -259,7 +256,7 @@ fn open_monitor(
     request: SourceRequest,
     state: StreamState,
     applied_rate: Arc<Mutex<Option<u32>>>,
-) -> Result<cpal::Stream, String> {
+) -> Result<(cpal::Stream, Option<StreamOwner>), String> {
     let id: cpal::DeviceId = id.parse().map_err(|e: cpal::Error| e.to_string())?;
     let host = cpal::host_from_id(id.host()).map_err(|e| e.to_string())?;
     let device = host.device_by_id(&id).ok_or("試聴機器が見つかりません")?;
@@ -272,7 +269,7 @@ fn open_monitor(
     let rate = config.sample_rate as usize;
     *applied_rate.lock().unwrap_or_else(|e| e.into_inner()) = Some(config.sample_rate);
 
-    let source = build_source(request, rate)?;
+    let (source, owner) = build_source(request, rate)?;
 
     let stream = match format {
         SampleFormat::F32 => build::<f32>(&device, config, source, state)?,
@@ -283,54 +280,56 @@ fn open_monitor(
         other => return Err(format!("このサンプル形式には対応していません: {other}")),
     };
     stream.play().map_err(|e| e.to_string())?;
-    Ok(stream)
+    Ok((stream, owner))
 }
 
-fn build_source(request: SourceRequest, rate: usize) -> Result<Source, String> {
+fn build_source(
+    request: SourceRequest,
+    rate: usize,
+) -> Result<(Source, Option<StreamOwner>), String> {
     match request {
-        SourceRequest::Tone => Ok(Source::Tone),
+        SourceRequest::Tone => Ok((Source::Tone, None)),
         SourceRequest::Clip {
             path,
             start_seconds,
             end_seconds,
         } => {
-            let audio = decode::decode_with_limit(&path, rate as u32, 128 * 1024 * 1024)?;
-            let total_samples = audio.clip.samples.len();
-            let total_frames = total_samples / 2;
-            let start_frames = (start_seconds * rate as f64).floor() as usize;
+            let start_frames = (start_seconds * rate as f64).floor() as u64;
             let end_frames = match end_seconds {
-                Some(end) if end.is_finite() && end >= start_seconds => {
-                    (end * rate as f64).floor() as usize
+                Some(end) if end.is_finite() && end > start_seconds => {
+                    Some((end * rate as f64).floor() as u64)
                 }
                 Some(_) => return Err("終了位置が不正です".into()),
-                None => total_frames,
+                None => None,
             };
-            if start_frames >= end_frames || end_frames > total_frames {
-                return Err("再生範囲が音源の長さを超えています".into());
-            }
-            Ok(Source::Clip {
-                samples: audio.clip.samples,
-                start: start_frames * 2,
-                end: end_frames * 2,
-            })
+            let (owner, reader) = prefetch::prepare(
+                &path,
+                rate as u32,
+                start_frames,
+                end_frames,
+                false,
+                rate,
+                rate * 3,
+            )?;
+            Ok((Source::Clip(reader), Some(owner)))
         }
     }
 }
 
 fn source_value(
-    source: &Source,
+    source: &mut Source,
     position: usize,
     rate: usize,
     enabled: bool,
     gain: f32,
-) -> (f32, f32) {
-    if !enabled || gain == 0.0 {
-        return (0.0, 0.0);
+) -> (f32, f32, bool, bool) {
+    if !enabled {
+        return (0.0, 0.0, false, false);
     }
     match source {
         Source::Tone => {
             if position >= rate {
-                return (0.0, 0.0);
+                return (0.0, 0.0, true, false);
             }
             let edge = (rate / 100).max(1);
             let envelope = (position as f32 / edge as f32)
@@ -340,27 +339,20 @@ fn source_value(
                 * 0.03
                 * envelope
                 * gain;
-            (value, value)
+            (value, value, position + 1 >= rate, false)
         }
-        Source::Clip {
-            samples,
-            start,
-            end,
-        } => {
-            let index = start + position * 2;
-            if index + 1 >= *end {
-                (0.0, 0.0)
-            } else {
-                (samples[index] * gain, samples[index + 1] * gain)
-            }
-        }
+        Source::Clip(reader) => match reader.next_frame() {
+            ReadResult::Frame([left, right]) => (left * gain, right * gain, false, false),
+            ReadResult::End => (0.0, 0.0, true, false),
+            ReadResult::Underrun | ReadResult::Failed => (0.0, 0.0, true, true),
+        },
     }
 }
 
 fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: StreamConfig,
-    source: Source,
+    mut source: Source,
     state: StreamState,
 ) -> Result<cpal::Stream, String> {
     let StreamState {
@@ -383,10 +375,15 @@ fn build<T: SizedSample + FromSample<f32>>(
             move |output: &mut [T], _| {
                 for frame in output.chunks_mut(channels) {
                     let enabled = signal.load(Ordering::Relaxed) == token;
-                    let (left, right) = source_value(&source, position, rate, enabled, gain);
+                    let (left, right, ended, source_failed) =
+                        source_value(&mut source, position, rate, enabled, gain);
                     position = position.saturating_add(1);
-                    if is_finished(&source, position, rate) {
+                    if ended {
                         callback_finished.store(true, Ordering::Relaxed);
+                    }
+                    if source_failed {
+                        failed.store(true, Ordering::SeqCst);
+                        cancel_if_current(&signal, token);
                     }
                     for (index, sample) in frame.iter_mut().enumerate() {
                         *sample = T::from_sample(devices::routed_sample(
@@ -407,14 +404,6 @@ fn build<T: SizedSample + FromSample<f32>>(
         .map_err(|e| e.to_string())
 }
 
-/// True once the source has produced its final sample at the given frame position.
-fn is_finished(source: &Source, position: usize, rate: usize) -> bool {
-    match source {
-        Source::Tone => position >= rate,
-        Source::Clip { start, end, .. } => start + position * 2 >= *end,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,28 +411,62 @@ mod tests {
     #[test]
     fn tone_value_is_bounded_and_quiet() {
         let rate = 48_000;
-        let source = Source::Tone;
-        let mid = source_value(&source, rate / 2, rate, true, 1.0);
+        let mut source = Source::Tone;
+        let mid = source_value(&mut source, rate / 2, rate, true, 1.0);
         assert!(mid.0.abs() <= 0.04);
         assert_eq!(mid.0, mid.1);
-        let beyond = source_value(&source, rate + 10, rate, true, 1.0);
-        assert_eq!(beyond, (0.0, 0.0));
+        let beyond = source_value(&mut source, rate + 10, rate, true, 1.0);
+        assert_eq!(beyond, (0.0, 0.0, true, false));
     }
 
     #[test]
-    fn clip_value_respects_start_end_and_gain() {
-        let samples = Arc::from([0.5f32, -0.5, 0.25, -0.25]);
-        let source = Source::Clip {
-            samples,
-            start: 2,
-            end: 4,
-        };
-        assert_eq!(source_value(&source, 0, 48_000, true, 1.0), (0.25, -0.25));
-        assert_eq!(source_value(&source, 1, 48_000, true, 1.0), (0.0, 0.0));
-        let half = source_value(&source, 0, 48_000, true, 0.5);
-        assert_eq!(half, (0.125, -0.125));
-        let disabled = source_value(&source, 0, 48_000, false, 1.0);
-        assert_eq!(disabled, (0.0, 0.0));
+    fn streamed_preview_respects_range_gain_and_stop() {
+        use std::io::Write;
+        let mut file = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+        let samples = [0_i16, 8192, 16384, 24576];
+        file.write_all(b"RIFF").unwrap();
+        file.write_all(&44_u32.to_le_bytes()).unwrap();
+        file.write_all(b"WAVEfmt ").unwrap();
+        file.write_all(&16_u32.to_le_bytes()).unwrap();
+        file.write_all(&1_u16.to_le_bytes()).unwrap();
+        file.write_all(&1_u16.to_le_bytes()).unwrap();
+        file.write_all(&8_000_u32.to_le_bytes()).unwrap();
+        file.write_all(&16_000_u32.to_le_bytes()).unwrap();
+        file.write_all(&2_u16.to_le_bytes()).unwrap();
+        file.write_all(&16_u16.to_le_bytes()).unwrap();
+        file.write_all(b"data").unwrap();
+        file.write_all(&8_u32.to_le_bytes()).unwrap();
+        for sample in samples {
+            file.write_all(&sample.to_le_bytes()).unwrap();
+        }
+        file.flush().unwrap();
+        let (mut source, owner) = build_source(
+            SourceRequest::Clip {
+                path: file.path().to_owned(),
+                start_seconds: 1.0 / 8_000.0,
+                end_seconds: Some(3.0 / 8_000.0),
+            },
+            8_000,
+        )
+        .unwrap();
+        assert_eq!(
+            source_value(&mut source, 0, 8_000, false, 1.0),
+            (0.0, 0.0, false, false)
+        );
+        assert_eq!(
+            source_value(&mut source, 0, 8_000, true, 0.5),
+            (0.125, 0.125, false, false)
+        );
+        assert_eq!(
+            source_value(&mut source, 1, 8_000, true, 0.5),
+            (0.25, 0.25, false, false)
+        );
+        assert_eq!(
+            source_value(&mut source, 2, 8_000, true, 0.5),
+            (0.0, 0.0, true, false)
+        );
+        drop(source);
+        drop(owner);
     }
 
     #[test]
@@ -452,21 +475,5 @@ mod tests {
         let before = monitor.generation.load(Ordering::SeqCst);
         monitor.stop();
         assert_eq!(monitor.generation.load(Ordering::SeqCst), before + 1);
-    }
-
-    #[test]
-    fn finished_is_detected_at_source_boundary() {
-        let rate = 48_000;
-        let tone = Source::Tone;
-        assert!(!is_finished(&tone, rate - 1, rate));
-        assert!(is_finished(&tone, rate, rate));
-
-        let clip = Source::Clip {
-            samples: Arc::from([0.0f32, 0.0, 0.0, 0.0]),
-            start: 0,
-            end: 4,
-        };
-        assert!(!is_finished(&clip, 1, rate)); // samples 0..2
-        assert!(is_finished(&clip, 2, rate)); // reaches end at sample 4
     }
 }

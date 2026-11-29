@@ -161,7 +161,7 @@ fn start_monitor_test(
 // Tauri exposes these as separate invoke arguments to the frontend.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
-fn start_audition(
+async fn start_audition(
     directory: String,
     asset: String,
     start_seconds: f64,

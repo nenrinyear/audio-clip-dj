@@ -330,7 +330,7 @@ function App() {
         setMonitorStatus(status);
         if (status.failed) {
           setMonitorActive(false);
-          setMessage("試聴出力の機器が切断されました。会場出力は継続中です。試聴先を確認して再試行してください。");
+          setMessage("試聴出力または音源の先読みに異常が発生しました。会場出力は継続中です。試聴先と音源を確認してください。");
         } else if (!status.playing) {
           setMonitorActive(false);
         }
