@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Waveform } from "./Waveform";
@@ -98,7 +99,7 @@ function App() {
     return () => window.clearTimeout(timer);
   }, [draft, saveState]);
 
-  async function stopAll() {
+  function reflectStop() {
     auditionEpoch.current += 1;
     endOutputTest();
     stopCount.current += 1;
@@ -108,8 +109,20 @@ function App() {
     setMode(current => current === "prepare" ? current : "stopped");
     setMonitorActive(false);
     setPadErrors({});
+  }
+  async function stopAll() {
+    reflectStop();
     await invoke("stop_all").catch(error => setMessage(String(error)));
   }
+  useEffect(() => {
+    let active = true;
+    const subscription = listen("native-emergency-stop", () => { if (active) reflectStop(); });
+    void subscription.catch(error => { if (active) setMessage(String(error)); });
+    return () => {
+      active = false;
+      void subscription.then(unlisten => unlisten()).catch(() => {});
+    };
+  }, [mode]);
   async function playPad(pageNumber: number, padNumber: number) {
     const token = generation.current;
     if (token === null) return;
@@ -197,7 +210,7 @@ function App() {
   }
   useEffect(() => {
     function handleKey(event: KeyboardEvent) {
-      if (event.key === "Escape") { event.preventDefault(); void stopAll(); return; }
+      if (event.key === "Escape") { event.preventDefault(); if (!event.repeat) void stopAll(); return; }
       if ((mode !== "rehearsal" && mode !== "live") || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
       const target = event.target as HTMLElement | null;
       if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;

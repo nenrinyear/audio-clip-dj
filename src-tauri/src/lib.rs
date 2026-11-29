@@ -13,6 +13,7 @@ pub mod waveform;
 
 use project::{Page, Project};
 use std::{path::Path, sync::Mutex};
+use tauri::{Emitter, Manager};
 
 #[derive(Default)]
 struct StorageLock(Mutex<()>);
@@ -308,6 +309,24 @@ pub fn run() {
         .manage(output_test::OutputTest::default())
         .manage(monitor::Monitor::default())
         .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            use tauri::menu::{Menu, MenuItemBuilder, SubmenuBuilder};
+
+            let emergency = MenuItemBuilder::with_id("emergency-stop", "全停止")
+                .accelerator("Escape")
+                .build(app)?;
+            let playback = SubmenuBuilder::new(app, "再生").item(&emergency).build()?;
+            let menu = Menu::default(app.handle())?;
+            menu.append(&playback)?;
+            app.set_menu(menu)?;
+            app.on_menu_event(|app, event| {
+                if event.id() == "emergency-stop" {
+                    stop_all(app.state(), app.state(), app.state());
+                    let _ = app.emit("native-emergency-stop", ());
+                }
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             create_project,
             open_project,
