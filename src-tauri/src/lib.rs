@@ -218,9 +218,10 @@ async fn prepare_performance(
     first_channel: usize,
     state: tauri::State<'_, performance::Performance>,
     test: tauri::State<'_, output_test::OutputTest>,
+    monitor: tauri::State<'_, monitor::Monitor>,
 ) -> Result<u32, String> {
     test.stop();
-    state.prepare(&directory, device_id, first_channel)
+    state.prepare(&directory, device_id, first_channel, monitor.halt_signal())
 }
 #[tauri::command]
 fn resume_performance(

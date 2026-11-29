@@ -2,6 +2,7 @@
 use crate::{
     decode,
     mixer::{Clip, Mixer, StopSignal, Voice},
+    monitor::HaltSignal,
     project::{Pad, PadKind, RepeatAction},
 };
 use cpal::{
@@ -93,7 +94,12 @@ pub struct Engine {
     stop: StopSignal,
 }
 impl Engine {
-    pub fn open(&self, id: String, first_channel: usize) -> Result<u32, String> {
+    pub fn open(
+        &self,
+        id: String,
+        first_channel: usize,
+        monitor_stop: HaltSignal,
+    ) -> Result<u32, String> {
         let mut session = self.session.lock().map_err(|e| e.to_string())?;
         *session = None;
         let (producer, consumer) = RingBuffer::new(QUEUE);
@@ -115,6 +121,7 @@ impl Engine {
                 consumer,
                 error_producer,
                 thread_stop,
+                monitor_stop,
                 thread_failed,
                 thread_telemetry,
             ) {
@@ -361,12 +368,19 @@ fn error_message(code: u8) -> Option<&'static str> {
     }
 }
 
+fn report_output_failure(failed: &AtomicBool, stop: &StopSignal, monitor_stop: &HaltSignal) {
+    failed.store(true, Ordering::SeqCst);
+    stop.stop();
+    monitor_stop.halt();
+}
+
 fn open_stream(
     id: &str,
     first_channel: usize,
     commands: Consumer<Command>,
     errors: Producer<(usize, u8, u64)>,
     stop: StopSignal,
+    monitor_stop: HaltSignal,
     failed: Arc<AtomicBool>,
     telemetry: Arc<Telemetry>,
 ) -> Result<(cpal::Stream, u32), String> {
@@ -387,6 +401,7 @@ fn open_stream(
             commands,
             errors,
             stop,
+            monitor_stop,
             failed,
             telemetry,
             first_channel,
@@ -397,6 +412,7 @@ fn open_stream(
             commands,
             errors,
             stop,
+            monitor_stop,
             failed,
             telemetry,
             first_channel,
@@ -407,6 +423,7 @@ fn open_stream(
             commands,
             errors,
             stop,
+            monitor_stop,
             failed,
             telemetry,
             first_channel,
@@ -417,6 +434,7 @@ fn open_stream(
             commands,
             errors,
             stop,
+            monitor_stop,
             failed,
             telemetry,
             first_channel,
@@ -427,6 +445,7 @@ fn open_stream(
             commands,
             errors,
             stop,
+            monitor_stop,
             failed,
             telemetry,
             first_channel,
@@ -443,6 +462,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     mut commands: Consumer<Command>,
     mut errors: Producer<(usize, u8, u64)>,
     stop: StopSignal,
+    monitor_stop: HaltSignal,
     failed: Arc<AtomicBool>,
     telemetry: Arc<Telemetry>,
     first_channel: usize,
@@ -515,8 +535,7 @@ fn build<T: SizedSample + FromSample<f32>>(
                 }
             },
             move |_| {
-                error_failed.store(true, Ordering::SeqCst);
-                error_stop.stop();
+                report_output_failure(&error_failed, &error_stop, &monitor_stop);
             },
             None,
         )
@@ -526,6 +545,21 @@ fn build<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::{error_code, error_message};
+
+    #[test]
+    fn venue_failure_stops_venue_and_latches_monitor() {
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let stop = crate::mixer::StopSignal::default();
+        let monitor = crate::monitor::Monitor::default();
+        let old_venue = stop.generation();
+        let old_monitor = monitor.generation();
+        super::report_output_failure(&failed, &stop, &monitor.halt_signal());
+        assert!(failed.load(std::sync::atomic::Ordering::SeqCst));
+        assert_ne!(stop.generation(), old_venue);
+        assert_ne!(monitor.generation(), old_monitor);
+        assert_eq!(monitor.generation() & 1, 1);
+        assert!(monitor.resume(old_monitor).is_err());
+    }
 
     #[test]
     fn mixer_rejections_report_failures_but_ignore_expected_noops() {

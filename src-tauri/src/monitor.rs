@@ -79,6 +79,18 @@ fn cancel_if_current(generation: &AtomicU64, token: u64) {
     );
 }
 
+#[derive(Clone)]
+pub struct HaltSignal(Arc<AtomicU64>);
+impl HaltSignal {
+    pub fn halt(&self) {
+        let _ = self
+            .0
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+                Some(value.wrapping_add(2) | 1)
+            });
+    }
+}
+
 impl Monitor {
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
@@ -88,12 +100,12 @@ impl Monitor {
         self.generation.fetch_add(2, Ordering::SeqCst);
     }
 
+    pub fn halt_signal(&self) -> HaltSignal {
+        HaltSignal(self.generation.clone())
+    }
+
     pub fn halt(&self) {
-        let _ = self
-            .generation
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
-                Some(value.wrapping_add(2) | 1)
-            });
+        self.halt_signal().halt();
     }
 
     pub fn resume(&self, expected: u64) -> Result<(), String> {

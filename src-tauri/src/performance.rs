@@ -44,13 +44,14 @@ impl Performance {
         directory: &str,
         device_id: String,
         first_channel: usize,
+        monitor_stop: crate::monitor::HaltSignal,
     ) -> Result<u32, String> {
         let mut pads = self.pads.lock().map_err(|e| e.to_string())?;
         *pads = None;
         self.engine.close();
         let project = storage::load(Path::new(directory))?;
         let generation = self.engine.generation();
-        let rate = self.engine.open(device_id, first_channel)?;
+        let rate = self.engine.open(device_id, first_channel, monitor_stop)?;
         let mut prepared = Vec::new();
         let mut errors = Vec::new();
         for page in project.pages {
