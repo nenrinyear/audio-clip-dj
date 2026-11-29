@@ -257,6 +257,10 @@ async fn prepare_performance(
     .map_err(|error| format!("再生の準備を完了できません: {error}"))?
 }
 #[tauri::command]
+fn check_live_readiness(state: tauri::State<'_, performance::Performance>) -> Result<(), String> {
+    state.check_live_readiness()
+}
+#[tauri::command]
 fn resume_performance(
     state: tauri::State<'_, performance::Performance>,
     monitor: tauri::State<'_, monitor::Monitor>,
@@ -378,6 +382,7 @@ pub fn run() {
             stop_monitor,
             monitor_status,
             prepare_performance,
+            check_live_readiness,
             resume_performance,
             resume_preparation,
             play_pad,

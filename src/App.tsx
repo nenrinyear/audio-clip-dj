@@ -206,7 +206,10 @@ function App() {
   async function enterLive() {
     if (!outputConfirmed) { setMessage("出力設定でテスト音を確認してください。"); return; }
     await run(async () => {
-      const expectedStopCount = stopCount.current + 1;
+      const initialStopCount = stopCount.current;
+      await invoke("check_live_readiness");
+      if (stopCount.current !== initialStopCount) return;
+      const expectedStopCount = initialStopCount + 1;
       await stopAll();
       if (stopCount.current !== expectedStopCount) return;
       const token = await resumeAudio("resume_performance", expectedStopCount);

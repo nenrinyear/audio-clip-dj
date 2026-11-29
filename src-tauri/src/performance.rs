@@ -31,11 +31,14 @@ pub struct PerformanceStatus {
     errors: Vec<PadError>,
 }
 
-type PreparedPads = Vec<Vec<Option<(usize, Pad)>>>;
+struct PreparedPage {
+    name: String,
+    pads: Vec<Option<(usize, Pad)>>,
+}
 #[derive(Default)]
 pub struct Performance {
     engine: Engine,
-    pads: Mutex<Option<PreparedPads>>,
+    pads: Mutex<Option<Vec<PreparedPage>>>,
 }
 impl Performance {
     pub fn routing(&self) -> Result<Option<(String, usize)>, String> {
@@ -77,7 +80,10 @@ impl Performance {
                 };
                 row.push(item);
             }
-            prepared.push(row);
+            prepared.push(PreparedPage {
+                name: page.name,
+                pads: row,
+            });
             if self.engine.generation() != generation || self.engine.failed() {
                 break;
             }
@@ -96,6 +102,31 @@ impl Performance {
         *pads = Some(prepared);
         Ok(rate)
     }
+    pub fn check_live_readiness(&self) -> Result<(), String> {
+        let guard = self.pads.lock().map_err(|error| error.to_string())?;
+        let pages = guard.as_ref().ok_or("再生の準備ができていません")?;
+        let failed_clips = self.engine.failed_prepared_clips()?;
+        if failed_clips.is_empty() {
+            return Ok(());
+        }
+
+        let mut errors = Vec::new();
+        for page in pages {
+            for (index, pad) in page.pads.iter().flatten() {
+                if failed_clips.binary_search(index).is_ok() {
+                    errors.push(format!(
+                        "{} / {}: BGMの先読みが停止しました",
+                        page.name, pad.name
+                    ));
+                }
+            }
+        }
+        Err(format!(
+            "準備できない音源があります:\n{}",
+            errors.join("\n")
+        ))
+    }
+
     pub fn generation(&self) -> u64 {
         self.engine.generation()
     }
@@ -113,7 +144,7 @@ impl Performance {
         let (index, settings) = guard
             .as_ref()
             .and_then(|pages| pages.get(page))
-            .and_then(|pads| pads.get(pad))
+            .and_then(|page| page.pads.get(pad))
             .and_then(Option::as_ref)
             .ok_or("パッドが準備されていません")?;
         self.engine.play(*index, settings, generation)
@@ -130,7 +161,7 @@ impl Performance {
         let status = self.engine.status()?;
         let mut playing = Vec::new();
         for (page_index, page) in pages.iter().enumerate() {
-            for (pad_index, pad) in page.iter().enumerate() {
+            for (pad_index, pad) in page.pads.iter().enumerate() {
                 if let Some((id, settings)) = pad
                     && let Some(voice) = status.voices.iter().find(|voice| voice.id == *id)
                 {
@@ -149,8 +180,8 @@ impl Performance {
             .errors
             .iter()
             .filter_map(|(id, reason)| {
-                pages.iter().enumerate().find_map(|(page, pads)| {
-                    pads.iter().enumerate().find_map(|(pad, item)| {
+                pages.iter().enumerate().find_map(|(page, prepared)| {
+                    prepared.pads.iter().enumerate().find_map(|(pad, item)| {
                         item.as_ref()
                             .filter(|(index, _)| index == id)
                             .map(|(_, settings)| PadError {

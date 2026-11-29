@@ -98,6 +98,12 @@ impl StreamReader {
 pub struct StreamOwner {
     stop: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
+    failed: Arc<AtomicU8>,
+}
+impl StreamOwner {
+    pub fn has_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire) != 0
+    }
 }
 impl Drop for StreamOwner {
     fn drop(&mut self) {
@@ -231,6 +237,7 @@ pub(crate) fn prepare_validated(
         }
     });
     let mut owner = StreamOwner {
+        failed: failed.clone(),
         stop,
         worker: Some(worker),
     };

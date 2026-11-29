@@ -79,7 +79,7 @@ struct PreparedClip {
     stream: Option<Arc<Mutex<StreamReader>>>,
     range: std::ops::Range<usize>,
     samples_reserved: usize,
-    _owner: Option<StreamOwner>,
+    stream_owner: Option<StreamOwner>,
 }
 struct Session {
     commands: Producer<Command>,
@@ -319,7 +319,7 @@ impl Engine {
                 stream: Some(Arc::new(Mutex::new(reader))),
                 range: 0..samples,
                 samples_reserved: reserved,
-                _owner: Some(owner),
+                stream_owner: Some(owner),
             }
         } else {
             let shared = session
@@ -351,11 +351,29 @@ impl Engine {
                 clip,
                 stream: None,
                 range: start * 2..end * 2,
-                _owner: None,
+                stream_owner: None,
             }
         };
         session.clips.push(prepared);
         Ok(session.clips.len() - 1)
+    }
+    pub fn failed_prepared_clips(&self) -> Result<Vec<usize>, String> {
+        let guard = self.session.lock().map_err(|error| error.to_string())?;
+        let session = guard.as_ref().ok_or("出力が開始されていません")?;
+        if session.failed.load(Ordering::SeqCst) != 0 {
+            return Err("出力機器に異常があります".into());
+        }
+        Ok(session
+            .clips
+            .iter()
+            .enumerate()
+            .filter(|(_, clip)| {
+                clip.stream_owner
+                    .as_ref()
+                    .is_some_and(StreamOwner::has_failed)
+            })
+            .map(|(index, _)| index)
+            .collect())
     }
     pub fn resume(&self, generation: u64) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
