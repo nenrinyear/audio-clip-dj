@@ -21,6 +21,9 @@ use tauri::{Emitter, Manager};
 #[derive(Default)]
 struct StorageLock(Arc<Mutex<()>>);
 
+#[derive(Default)]
+struct OutputSetupLock(Mutex<()>);
+
 #[tauri::command]
 fn create_project(
     directory: String,
@@ -127,7 +130,7 @@ async fn start_output_test(
     first_channel: usize,
     venue_device_id: Option<String>,
     venue_first_channel: Option<usize>,
-    state: tauri::State<'_, output_test::OutputTest>,
+    app: tauri::AppHandle,
 ) -> Result<u64, String> {
     if let Some(venue_channel) = venue_first_channel {
         devices::check_channel_conflict(
@@ -137,10 +140,17 @@ async fn start_output_test(
             first_channel,
         )?;
     }
-    let test = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || test.start(device_id, first_channel))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<OutputSetupLock>();
+        let _guard = lock.0.lock().map_err(|error| error.to_string())?;
+        if app.state::<performance::Performance>().routing()?.is_some() {
+            return Err("出力テストは準備画面で使用してください".into());
+        }
+        app.state::<output_test::OutputTest>()
+            .start(device_id, first_channel)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -171,18 +181,6 @@ fn check_monitor_conflict(
     )
 }
 
-#[tauri::command]
-fn start_monitor_test(
-    device_id: String,
-    first_channel: usize,
-    gain: f32,
-    state: tauri::State<'_, monitor::Monitor>,
-) -> Result<u32, String> {
-    state.test(&device_id, first_channel, gain)
-}
-
-// Tauri exposes these as separate invoke arguments to the frontend.
-#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn start_audition(
     directory: String,
@@ -242,6 +240,8 @@ async fn prepare_performance(
     app: tauri::AppHandle,
 ) -> Result<u32, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let lock = app.state::<OutputSetupLock>();
+        let _guard = lock.0.lock().map_err(|error| error.to_string())?;
         let test = app.state::<output_test::OutputTest>();
         let monitor = app.state::<monitor::Monitor>();
         let state = app.state::<performance::Performance>();
@@ -333,6 +333,7 @@ fn output_failed(state: tauri::State<'_, performance::Performance>) -> bool {
 pub fn run() {
     tauri::Builder::default()
         .manage(StorageLock::default())
+        .manage(OutputSetupLock::default())
         .manage(performance::Performance::default())
         .manage(output_test::OutputTest::default())
         .manage(monitor::Monitor::default())
@@ -367,7 +368,6 @@ pub fn run() {
             activate_output_test,
             stop_output_test,
             check_monitor_conflict,
-            start_monitor_test,
             start_audition,
             monitor_generation,
             stop_monitor,
