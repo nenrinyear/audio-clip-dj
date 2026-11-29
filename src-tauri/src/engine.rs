@@ -496,96 +496,113 @@ fn open_stream(
     Ok((stream, rate))
 }
 
-fn build<T: SizedSample + FromSample<f32>>(
+fn build<T: SizedSample + FromSample<f32> + 'static>(
     device: &cpal::Device,
     config: StreamConfig,
-    mut commands: Consumer<Command>,
-    mut errors: Producer<(usize, u8, u64)>,
+    commands: Consumer<Command>,
+    errors: Producer<(usize, u8, u64)>,
     stop: StopSignal,
     monitor_stop: HaltSignal,
     failed: Arc<AtomicBool>,
     telemetry: Arc<Telemetry>,
     first_channel: usize,
 ) -> Result<cpal::Stream, String> {
-    let channels = config.channels as usize;
-    let mut mixer = Mixer::new(VOICES, stop.clone());
-    let error_stop = stop.clone();
-    let error_failed = failed.clone();
+    let render_stop = stop.clone();
+    let render_failed = failed.clone();
+    let mut render = output_renderer(
+        config.channels as usize,
+        commands,
+        errors,
+        render_stop,
+        render_failed,
+        telemetry,
+        first_channel,
+    );
     device
         .build_output_stream(
             config,
-            move |output: &mut [T], _| {
-                // Observe emergency stop before consuming commands, including a subsequent resume.
-                mixer.render(&mut []);
-                while let Ok(command) = commands.pop() {
-                    match command {
-                        Command::Resume(generation) => {
-                            let _ = mixer.resume(generation);
-                        }
-                        Command::Play(voice, generation) => {
-                            let id = voice.id;
-                            if let Err(reason) = mixer.play(voice, generation)
-                                && let Some(code) = error_code(reason)
-                            {
-                                let _ = errors.push((id, code, generation));
-                            }
-                        }
-                        Command::StopBgm(generation) => mixer.stop_bgm(generation),
-                    }
-                }
-                let _ = mixer.set_master(f32::from_bits(telemetry.master.load(Ordering::Relaxed)));
-                let _ = mixer.set_group_gains(
-                    f32::from_bits(telemetry.bgm_gain.load(Ordering::Relaxed)),
-                    f32::from_bits(telemetry.effect_gain.load(Ordering::Relaxed)),
-                );
-                let mut peak = 0.0_f32;
-                let mut buffer = [0.0f32; 512];
-                for chunk in output.chunks_mut(channels * 256) {
-                    let frames = chunk.len() / channels;
-                    let stereo = &mut buffer[..frames * 2];
-                    mixer.render(stereo);
-                    if let Some(id) = mixer.take_stream_error() {
-                        let _ = errors.push((id, 3, stop.generation()));
-                    }
-                    if failed.load(Ordering::SeqCst) {
-                        stereo.fill(0.0);
-                    }
-                    for sample in stereo.iter() {
-                        peak = peak.max(sample.abs());
-                    }
-                    for (frame, values) in chunk.chunks_mut(channels).zip(stereo.as_chunks::<2>().0)
-                    {
-                        for (index, sample) in frame.iter_mut().enumerate() {
-                            *sample = T::from_sample(crate::devices::routed_sample(
-                                index,
-                                first_channel,
-                                values[0],
-                                values[1],
-                            ));
-                        }
-                    }
-                }
-                telemetry
-                    .callback_frames
-                    .store((output.len() / channels) as u32, Ordering::Relaxed);
-                telemetry.peak.store(peak.to_bits(), Ordering::Relaxed);
-                let mut voices = mixer.active_voices();
-                for slot in &telemetry.voices {
-                    let value = voices.next().map_or(0, |(id, remaining, looping, bgm)| {
-                        (((id as u64) + 1) << 32)
-                            | (remaining.min(0x3fff_ffff) as u64)
-                            | ((looping as u64) << 31)
-                            | ((bgm as u64) << 30)
-                    });
-                    slot.store(value, Ordering::Relaxed);
-                }
-            },
-            move |_| {
-                report_output_failure(&error_failed, &error_stop, &monitor_stop);
-            },
+            move |output: &mut [T], _| render(output),
+            move |_| report_output_failure(&failed, &stop, &monitor_stop),
             None,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|error| error.to_string())
+}
+
+fn output_renderer<T: SizedSample + FromSample<f32>>(
+    channels: usize,
+    mut commands: Consumer<Command>,
+    mut errors: Producer<(usize, u8, u64)>,
+    stop: StopSignal,
+    failed: Arc<AtomicBool>,
+    telemetry: Arc<Telemetry>,
+    first_channel: usize,
+) -> impl FnMut(&mut [T]) + use<T> {
+    let mut mixer = Mixer::new(VOICES, stop.clone());
+    move |output| {
+        // Observe emergency stop before consuming commands, including a subsequent resume.
+        mixer.render(&mut []);
+        while let Ok(command) = commands.pop() {
+            match command {
+                Command::Resume(generation) => {
+                    let _ = mixer.resume(generation);
+                }
+                Command::Play(voice, generation) => {
+                    let id = voice.id;
+                    if let Err(reason) = mixer.play(voice, generation)
+                        && let Some(code) = error_code(reason)
+                    {
+                        let _ = errors.push((id, code, generation));
+                    }
+                }
+                Command::StopBgm(generation) => mixer.stop_bgm(generation),
+            }
+        }
+        let _ = mixer.set_master(f32::from_bits(telemetry.master.load(Ordering::Relaxed)));
+        let _ = mixer.set_group_gains(
+            f32::from_bits(telemetry.bgm_gain.load(Ordering::Relaxed)),
+            f32::from_bits(telemetry.effect_gain.load(Ordering::Relaxed)),
+        );
+        let mut peak = 0.0_f32;
+        let mut buffer = [0.0f32; 512];
+        for chunk in output.chunks_mut(channels * 256) {
+            let frames = chunk.len() / channels;
+            let stereo = &mut buffer[..frames * 2];
+            mixer.render(stereo);
+            if let Some(id) = mixer.take_stream_error() {
+                let _ = errors.push((id, 3, stop.generation()));
+            }
+            if failed.load(Ordering::SeqCst) {
+                stereo.fill(0.0);
+            }
+            for sample in stereo.iter() {
+                peak = peak.max(sample.abs());
+            }
+            for (frame, values) in chunk.chunks_mut(channels).zip(stereo.as_chunks::<2>().0) {
+                for (index, sample) in frame.iter_mut().enumerate() {
+                    *sample = T::from_sample(crate::devices::routed_sample(
+                        index,
+                        first_channel,
+                        values[0],
+                        values[1],
+                    ));
+                }
+            }
+        }
+        telemetry
+            .callback_frames
+            .store((output.len() / channels) as u32, Ordering::Relaxed);
+        telemetry.peak.store(peak.to_bits(), Ordering::Relaxed);
+        let mut voices = mixer.active_voices();
+        for slot in &telemetry.voices {
+            let value = voices.next().map_or(0, |(id, remaining, looping, bgm)| {
+                (((id as u64) + 1) << 32)
+                    | (remaining.min(0x3fff_ffff) as u64)
+                    | ((looping as u64) << 31)
+                    | ((bgm as u64) << 30)
+            });
+            slot.store(value, Ordering::Relaxed);
+        }
+    }
 }
 
 #[cfg(test)]
