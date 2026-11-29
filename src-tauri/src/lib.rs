@@ -120,8 +120,10 @@ async fn load_waveform(directory: String, asset: String) -> Result<waveform::Wav
 }
 
 #[tauri::command]
-fn list_outputs() -> Result<Vec<devices::OutputDevice>, String> {
-    devices::outputs()
+async fn list_outputs() -> Result<Vec<devices::OutputDevice>, String> {
+    tauri::async_runtime::spawn_blocking(devices::outputs)
+        .await
+        .map_err(|error| format!("出力機器を確認できません: {error}"))?
 }
 
 #[tauri::command]
