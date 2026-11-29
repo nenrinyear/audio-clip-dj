@@ -12,7 +12,7 @@ use cpal::{
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -72,6 +72,7 @@ enum Command {
 }
 struct PreparedClip {
     clip: Clip,
+    resident_asset: Option<PathBuf>,
     stream: Option<Arc<Mutex<StreamReader>>>,
     range: std::ops::Range<usize>,
     samples_reserved: usize,
@@ -225,9 +226,6 @@ impl Engine {
         }
         let used: usize = session.clips.iter().map(|clip| clip.samples_reserved).sum();
         let remaining = MAX_PREPARED_SAMPLES.saturating_sub(used);
-        if remaining < 2 {
-            return Err("音源を準備するためのメモリ上限に達しました".into());
-        }
         let start = (pad.start_seconds * session.rate as f64).floor() as usize;
         let end = pad
             .end_seconds
@@ -257,20 +255,35 @@ impl Engine {
                 clip: Clip {
                     samples: Arc::from([]),
                 },
+                resident_asset: None,
                 stream: Some(Arc::new(Mutex::new(reader))),
                 range: 0..samples,
                 samples_reserved: reserved,
                 _owner: Some(owner),
             }
         } else {
-            let clip = decode::decode_with_limit(path, session.rate, remaining)?.clip;
+            let shared = session
+                .clips
+                .iter()
+                .find(|clip| clip.resident_asset.as_deref() == Some(path));
+            let (clip, samples_reserved) = if let Some(shared) = shared {
+                (shared.clip.clone(), 0)
+            } else {
+                if remaining < 2 {
+                    return Err("音源を準備するためのメモリ上限に達しました".into());
+                }
+                let clip = decode::decode_with_limit(path, session.rate, remaining)?.clip;
+                let samples_reserved = clip.samples.len();
+                (clip, samples_reserved)
+            };
             let total = clip.samples.len() / 2;
             let end = end.unwrap_or(total);
             if start >= end || end > total {
                 return Err("再生範囲が音源の長さを超えています".into());
             }
             PreparedClip {
-                samples_reserved: clip.samples.len(),
+                samples_reserved,
+                resident_asset: Some(path.to_owned()),
                 clip,
                 stream: None,
                 range: start * 2..end * 2,
