@@ -509,7 +509,31 @@ function App() {
     {message && <div className="message" role="status">{message}</div>}
     {!project ? <section className="empty"><h2>プロジェクトを開く</h2><p>公演ごとにフォルダを作成し、音源とパッドの設定を保存します。</p><button onClick={() => chooseProject(true)} disabled={busy}>新規プロジェクト</button></section> : <>
       <div className="toolbar"><div><strong>{project.name}</strong><small>{directory}</small></div><div className="tabs">{project.pages.map((p, i) => <button disabled={busy} className={i === pageIndex ? "active" : ""} key={i} onClick={() => void selectPage(i)}>{p.name}</button>)}<button disabled={busy || mode !== "prepare"} onClick={addPage}>＋ ページ</button></div></div>
-      <div className={mode === "prepare" ? "workspace" : "workspace performance-workspace"}><div className="grid">{page?.pads.map((pad, i) => <button key={i} data-color={pad?.color ?? "neutral"} title={padErrors[`${pageIndex}-${i}`] || undefined} className={`pad ${selected === i ? "selected" : ""} ${pad ? "filled" : ""} ${(mode === "rehearsal" || mode === "live") && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i) ? "playing" : ""} ${padErrors[`${pageIndex}-${i}`] ? "error" : ""}`} onClick={event => { if (mode === "prepare") { void editPad(i); } else if (event.shiftKey) { void auditionPad(pageIndex, i); } else { void playPad(pageIndex, i); } }} disabled={busy || mode === "stopped" || ((mode === "rehearsal" || mode === "live") && !pad?.enabled)}><span>{(mode === "rehearsal" || mode === "live") && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i) ? `${pad?.kind === "bgm" ? "BGM" : "効果音"} / 再生中` : pad?.kind === "bgm" ? "BGM" : pad ? "効果音" : "空き"}</span><strong>{pad?.name || "音源を追加"}</strong><small>{pad?.key?.trim() || "キー未設定"}</small>{padErrors[`${pageIndex}-${i}`] && <em className="pad-error">{padErrors[`${pageIndex}-${i}`]}</em>}</button>)}</div>
+      <div className={mode === "prepare" ? "workspace" : "workspace performance-workspace"}>
+        <div className="grid">{page?.pads.map((pad, i) => {
+          const active = mode === "rehearsal" || mode === "live";
+          const playing = active && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i);
+          const error = padErrors[`${pageIndex}-${i}`];
+          const kind = pad?.kind === "bgm" ? "BGM" : "効果音";
+          const state = !pad?.enabled ? "無効" : playing ? "再生中" : active ? "準備完了" : mode === "stopped" ? "全停止中" : "";
+          return <button
+            key={i}
+            data-color={pad?.color ?? "neutral"}
+            title={error || undefined}
+            className={`pad ${selected === i ? "selected" : ""} ${pad ? "filled" : ""} ${playing ? "playing" : ""} ${error ? "error" : ""}`}
+            onClick={event => {
+              if (mode === "prepare") void editPad(i);
+              else if (event.shiftKey) void auditionPad(pageIndex, i);
+              else void playPad(pageIndex, i);
+            }}
+            disabled={busy || mode === "stopped" || (active && !pad?.enabled)}
+          >
+            <span>{pad ? [kind, state].filter(Boolean).join(" / ") : "空き"}</span>
+            <strong>{pad?.name || "音源を追加"}</strong>
+            <small>{pad?.key?.trim() || "キー未設定"}</small>
+            {error && <em className="pad-error">{error}</em>}
+          </button>;
+        })}</div>
       {mode === "prepare" && <aside><h2>パッド設定</h2>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{reusableAssets.size > 0 && <label>プロジェクト内の音源を使う
         <select value="" disabled={busy} onChange={event => useExistingAsset(event.target.value)}>
           <option value="">音源を選択</option>
