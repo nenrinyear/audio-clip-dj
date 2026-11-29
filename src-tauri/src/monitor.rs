@@ -73,7 +73,7 @@ pub struct Monitor {
 fn cancel_if_current(generation: &AtomicU64, token: u64) {
     let _ = generation.compare_exchange(
         token,
-        token.wrapping_add(1),
+        token.wrapping_add(2),
         Ordering::SeqCst,
         Ordering::SeqCst,
     );
@@ -85,7 +85,22 @@ impl Monitor {
     }
 
     pub fn stop(&self) {
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.generation.fetch_add(2, Ordering::SeqCst);
+    }
+
+    pub fn halt(&self) {
+        let _ = self
+            .generation
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
+                Some(value.wrapping_add(2) | 1)
+            });
+    }
+
+    pub fn resume(&self, expected: u64) -> Result<(), String> {
+        self.generation
+            .compare_exchange(expected, expected & !1, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| ())
+            .map_err(|_| "停止後に操作が変更されました。再度操作を再開してください".into())
     }
 
     pub fn status(&self) -> MonitorStatus {
@@ -147,22 +162,14 @@ impl Monitor {
         if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
             return Err("試聴音量が不正です".into());
         }
-        let token = match expected_generation {
-            Some(expected) => self
-                .generation
-                .compare_exchange(
-                    expected,
-                    expected.wrapping_add(1),
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                )
-                .map(|_| expected.wrapping_add(1))
-                .map_err(|_| "全停止後の試聴指示は無効です")?,
-            None => self
-                .generation
-                .fetch_add(1, Ordering::SeqCst)
-                .wrapping_add(1),
-        };
+        let expected = expected_generation.unwrap_or_else(|| self.generation());
+        if expected & 1 != 0 {
+            return Err("全停止中です。操作を再開してください".into());
+        }
+        let token = expected.wrapping_add(2);
+        self.generation
+            .compare_exchange(expected, token, Ordering::SeqCst, Ordering::SeqCst)
+            .map_err(|_| "全停止後の試聴指示は無効です")?;
         let _guard = self.start_lock.lock().map_err(|e| e.to_string())?;
         if self.generation.load(Ordering::SeqCst) != token {
             return Err("試聴の開始中に停止しました".into());
@@ -490,6 +497,31 @@ mod tests {
     }
 
     #[test]
+    fn halt_blocks_new_auditions_until_explicit_current_resume() {
+        let monitor = Monitor::default();
+        monitor.halt();
+        let stopped = monitor.generation();
+        assert_eq!(stopped & 1, 1);
+        let error = monitor
+            .start(
+                SourceRequest::Tone,
+                "",
+                0,
+                1.0,
+                Duration::from_millis(1),
+                Some(stopped),
+            )
+            .unwrap_err();
+        assert_eq!(error, "全停止中です。操作を再開してください");
+        monitor.halt();
+        assert!(monitor.resume(stopped).is_err());
+        let current = monitor.generation();
+        monitor.resume(current).unwrap();
+        assert_eq!(monitor.generation() & 1, 0);
+        assert!(monitor.resume(current).is_err());
+    }
+
+    #[test]
     fn pending_audition_is_rejected_after_stop() {
         let monitor = Monitor::default();
         let generation = monitor.generation();
@@ -512,6 +544,6 @@ mod tests {
         let monitor = Monitor::default();
         let before = monitor.generation.load(Ordering::SeqCst);
         monitor.stop();
-        assert_eq!(monitor.generation.load(Ordering::SeqCst), before + 1);
+        assert_eq!(monitor.generation.load(Ordering::SeqCst), before + 2);
     }
 }

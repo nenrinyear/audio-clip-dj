@@ -223,8 +223,26 @@ async fn prepare_performance(
     state.prepare(&directory, device_id, first_channel)
 }
 #[tauri::command]
-fn resume_performance(state: tauri::State<'_, performance::Performance>) -> Result<u64, String> {
-    state.resume()
+fn resume_performance(
+    state: tauri::State<'_, performance::Performance>,
+    monitor: tauri::State<'_, monitor::Monitor>,
+    monitor_generation: u64,
+) -> Result<u64, String> {
+    monitor.resume(monitor_generation)?;
+    match state.resume() {
+        Ok(token) => Ok(token),
+        Err(error) => {
+            monitor.halt();
+            Err(error)
+        }
+    }
+}
+#[tauri::command]
+fn resume_preparation(
+    monitor: tauri::State<'_, monitor::Monitor>,
+    monitor_generation: u64,
+) -> Result<(), String> {
+    monitor.resume(monitor_generation)
 }
 #[tauri::command]
 fn play_pad(
@@ -250,7 +268,7 @@ fn stop_all(
 ) {
     state.stop();
     test.stop();
-    monitor.stop();
+    monitor.halt();
 }
 #[tauri::command]
 fn close_performance(state: tauri::State<'_, performance::Performance>) {
@@ -308,6 +326,7 @@ pub fn run() {
             monitor_status,
             prepare_performance,
             resume_performance,
+            resume_preparation,
             play_pad,
             stop_bgm,
             stop_all,
