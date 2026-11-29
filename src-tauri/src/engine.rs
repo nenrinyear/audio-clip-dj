@@ -288,7 +288,10 @@ impl Engine {
                 if remaining < 2 {
                     return Err("音源を準備するためのメモリ上限に達しました".into());
                 }
-                let clip = decode::decode_with_limit(path, session.rate, remaining)?.clip;
+                let clip = decode::decode_with_limit(path, session.rate, remaining, || {
+                    session.stop.generation() != generation || session.failed.load(Ordering::SeqCst)
+                })?
+                .clip;
                 let samples_reserved = clip.samples.len();
                 (clip, samples_reserved)
             };

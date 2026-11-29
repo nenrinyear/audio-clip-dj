@@ -16,7 +16,7 @@ pub struct DecodedAudio {
 }
 
 pub fn decode(path: &Path, output_rate: u32) -> Result<DecodedAudio, String> {
-    decode_with_limit(path, output_rate, MAX_SAMPLES)
+    decode_with_limit(path, output_rate, MAX_SAMPLES, || false)
 }
 
 /// Limit both the decoded source and resampled output before allocating their buffers.
@@ -24,6 +24,7 @@ pub fn decode_with_limit(
     path: &Path,
     output_rate: u32,
     max_samples: usize,
+    cancelled: impl Fn() -> bool,
 ) -> Result<DecodedAudio, String> {
     let max_samples = max_samples.min(MAX_SAMPLES);
     if output_rate == 0 {
@@ -54,6 +55,9 @@ pub fn decode_with_limit(
     let mut samples = Vec::new();
     let mut rate = None;
     loop {
+        if cancelled() {
+            return Err("音源の準備を中止しました".into());
+        }
         let packet = match format.next_packet() {
             Ok(packet) => packet,
             Err(Error::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
@@ -107,6 +111,9 @@ pub fn decode_with_limit(
     } else {
         let mut out = Vec::with_capacity(output_frames * 2);
         for frame in 0..output_frames {
+            if frame % 1024 == 0 && cancelled() {
+                return Err("音源の準備を中止しました".into());
+            }
             let position = frame as f64 * source_rate as f64 / output_rate as f64;
             let first = (position as usize).min(frames - 1);
             let second = (first + 1).min(frames - 1);
@@ -154,7 +161,7 @@ mod tests {
         let audio = decode(&path, 16000).unwrap();
         assert_eq!(audio.source_rate, 8000);
         assert_eq!(audio.clip.samples.len(), 8);
-        assert!(decode_with_limit(&path, 16000, 6).is_err());
+        assert!(decode_with_limit(&path, 16000, 6, || false).is_err());
         assert!((audio.clip.samples[2] - 0.25).abs() < 0.001);
         assert_eq!(audio.clip.samples[2], audio.clip.samples[3]);
     }
