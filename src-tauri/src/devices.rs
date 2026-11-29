@@ -19,6 +19,32 @@ pub struct OutputConfiguration {
     pub sample_format: String,
 }
 
+pub(crate) fn exclusive_base_id(id: &str) -> Option<&str> {
+    id.strip_prefix("exclusive:")
+}
+
+#[cfg(windows)]
+pub(crate) fn open_exclusive(
+    id: &str,
+    first_channel: usize,
+) -> Result<crate::wasapi_exclusive::ExclusiveOutput, String> {
+    if first_channel != 0 {
+        return Err("WASAPI 排他では出力 1–2 を選択してください".into());
+    }
+    let id: cpal::DeviceId = id.parse().map_err(|error: cpal::Error| error.to_string())?;
+    if id.host() != cpal::HostId::Wasapi || !id.id().starts_with('{') {
+        return Err("WASAPI 排他には固定の出力機器が必要です".into());
+    }
+    let host = cpal::host_from_id(id.host()).map_err(|error| error.to_string())?;
+    let device = host.device_by_id(&id).ok_or("出力機器が見つかりません")?;
+    let rate = device
+        .default_output_config()
+        .map_err(|error| error.to_string())?
+        .sample_rate();
+    crate::wasapi_exclusive::ExclusiveOutput::open(id.id(), rate)
+        .map_err(|error| format!("WASAPI 排他で機器を開けません: {error}"))
+}
+
 /// Only enumerate concrete devices. CPAL's default device may follow OS routing changes.
 pub fn outputs() -> Result<Vec<OutputDevice>, String> {
     let mut result = Vec::new();
@@ -44,6 +70,24 @@ pub fn outputs() -> Result<Vec<OutputDevice>, String> {
                     sample_format: config.sample_format().to_string(),
                 })
                 .collect();
+            #[cfg(windows)]
+            if host_id == cpal::HostId::Wasapi {
+                if let Ok(config) = device.default_output_config() {
+                    if config.channels() >= 2 {
+                        result.push(OutputDevice {
+                            backend: "WASAPI 排他".into(),
+                            id: format!("exclusive:{id}"),
+                            name: name.clone(),
+                            configurations: vec![OutputConfiguration {
+                                channels: 2,
+                                min_sample_rate: config.sample_rate(),
+                                max_sample_rate: config.sample_rate(),
+                                sample_format: "i16".into(),
+                            }],
+                        });
+                    }
+                }
+            }
             result.push(OutputDevice {
                 backend: host_id.name().to_owned(),
                 id,
@@ -107,7 +151,8 @@ pub fn check_channel_conflict(
     if !monitor_first_channel.is_multiple_of(2) {
         return Err("ステレオのチャンネルペアを選択してください".into());
     }
-    if venue_device.is_some_and(|device| device == monitor_device)
+    if venue_device
+        .is_some_and(|device| exclusive_base_id(device).unwrap_or(device) == monitor_device)
         && venue_first_channel == monitor_first_channel
     {
         return Err("試聴用チャンネルは会場用チャンネルと重なっています".into());
@@ -137,6 +182,7 @@ mod tests {
         assert!(check_channel_conflict(None, 0, "a", 0).is_ok());
         // Same device and same channel pair conflicts.
         assert!(check_channel_conflict(Some("a"), 0, "a", 0).is_err());
+        assert!(check_channel_conflict(Some("exclusive:a"), 0, "a", 0).is_err());
         // Odd monitor channel is rejected.
         assert!(check_channel_conflict(Some("a"), 0, "a", 1).is_err());
     }

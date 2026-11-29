@@ -126,6 +126,40 @@ impl Engine {
         let (tx, rx) = mpsc::sync_channel(1);
         let worker_device_id = id.clone();
         let worker = thread::spawn(move || {
+            #[cfg(windows)]
+            if let Some(endpoint) = crate::devices::exclusive_base_id(&worker_device_id) {
+                match crate::devices::open_exclusive(endpoint, first_channel) {
+                    Ok(mut stream) => {
+                        let mut render = output_renderer::<i16>(
+                            2,
+                            consumer,
+                            error_producer,
+                            thread_stop.clone(),
+                            thread_failed.clone(),
+                            thread_telemetry,
+                            first_channel,
+                        );
+                        if tx.send(Ok(stream.rate)).is_ok() {
+                            while thread_alive.load(Ordering::SeqCst) {
+                                if !matches!(stream.render_next(&mut render), Ok(true))
+                                    && thread_alive.load(Ordering::SeqCst)
+                                {
+                                    report_output_failure(
+                                        &thread_failed,
+                                        &thread_stop,
+                                        &monitor_stop,
+                                    );
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(error));
+                    }
+                }
+                return;
+            }
             match open_stream(
                 &worker_device_id,
                 first_channel,

@@ -52,6 +52,33 @@ impl OutputTest {
         let active = self.active.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
+            #[cfg(windows)]
+            if let Some(endpoint) = crate::devices::exclusive_base_id(&device_id) {
+                match crate::devices::open_exclusive(endpoint, first_channel) {
+                    Ok(mut stream) => {
+                        let mut render = test_renderer::<i16>(
+                            stream.rate as usize,
+                            2,
+                            worker_generation.clone(),
+                            active,
+                            first_channel,
+                            token,
+                        );
+                        if tx.send(Ok(())).is_ok() {
+                            while worker_generation.load(Ordering::SeqCst) == token {
+                                if !matches!(stream.render_next(&mut render), Ok(true)) {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(error));
+                    }
+                }
+                cancel_if_current(&worker_generation, token);
+                return;
+            }
             let result = open_stream(
                 &device_id,
                 first_channel,
@@ -119,7 +146,7 @@ fn open_stream(
     Ok(stream)
 }
 
-fn build<T: SizedSample + FromSample<f32>>(
+fn build<T: SizedSample + FromSample<f32> + 'static>(
     device: &cpal::Device,
     config: StreamConfig,
     signal: Arc<AtomicU64>,
@@ -127,50 +154,64 @@ fn build<T: SizedSample + FromSample<f32>>(
     first_channel: usize,
     token: u64,
 ) -> Result<cpal::Stream, String> {
-    let rate = config.sample_rate as usize;
-    let channels = config.channels as usize;
     let error_signal = signal.clone();
-    let mut position = 0usize;
+    let mut render = test_renderer(
+        config.sample_rate as usize,
+        config.channels as usize,
+        signal,
+        active,
+        first_channel,
+        token,
+    );
     device
         .build_output_stream(
             config,
-            move |output: &mut [T], _| {
-                for frame in output.chunks_mut(channels) {
-                    let enabled = signal.load(Ordering::SeqCst) == token
-                        && active.load(Ordering::SeqCst) == token;
-                    let edge = (rate / 100).max(1);
-                    let envelope = (position as f32 / edge as f32).min(1.0);
-                    let value = if enabled {
-                        (((position % rate) as f32 * 440.0 * std::f32::consts::TAU) / rate as f32)
-                            .sin()
-                            * 0.03
-                            * envelope
-                    } else {
-                        0.0
-                    };
-                    for (index, sample) in frame.iter_mut().enumerate() {
-                        *sample = T::from_sample(crate::devices::routed_sample(
-                            index,
-                            first_channel,
-                            value,
-                            value,
-                        ));
-                    }
-                    if enabled {
-                        position = if position >= rate * 2 {
-                            rate
-                        } else {
-                            position + 1
-                        };
-                    }
-                }
-            },
-            move |_| {
-                cancel_if_current(&error_signal, token);
-            },
+            move |output: &mut [T], _| render(output),
+            move |_| cancel_if_current(&error_signal, token),
             None,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|error| error.to_string())
+}
+
+fn test_renderer<T: SizedSample + FromSample<f32>>(
+    rate: usize,
+    channels: usize,
+    signal: Arc<AtomicU64>,
+    active: Arc<AtomicU64>,
+    first_channel: usize,
+    token: u64,
+) -> impl FnMut(&mut [T]) + use<T> {
+    let mut position = 0;
+    move |output| {
+        for frame in output.chunks_mut(channels) {
+            let enabled =
+                signal.load(Ordering::SeqCst) == token && active.load(Ordering::SeqCst) == token;
+            let edge = (rate / 100).max(1);
+            let envelope = (position as f32 / edge as f32).min(1.0);
+            let value = if enabled {
+                (((position % rate) as f32 * 440.0 * std::f32::consts::TAU) / rate as f32).sin()
+                    * 0.03
+                    * envelope
+            } else {
+                0.0
+            };
+            for (index, sample) in frame.iter_mut().enumerate() {
+                *sample = T::from_sample(crate::devices::routed_sample(
+                    index,
+                    first_channel,
+                    value,
+                    value,
+                ));
+            }
+            if enabled {
+                position = if position >= rate * 2 {
+                    rate
+                } else {
+                    position + 1
+                };
+            }
+        }
+    }
 }
 
 #[cfg(test)]

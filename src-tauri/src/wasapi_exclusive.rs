@@ -34,6 +34,7 @@ pub(crate) struct ExclusiveOutput {
     event: Event,
     _apartment: ComApartment,
     frames: u32,
+    scratch: Vec<i16>,
     pub(crate) rate: u32,
 }
 
@@ -93,22 +94,25 @@ impl ExclusiveOutput {
                 event,
                 _apartment: apartment,
                 frames,
+                scratch: vec![0; frames as usize * 2],
                 rate,
             })
         }
     }
 
-    pub(crate) fn render_next(&self, render: &mut impl FnMut(&mut [i16])) -> Result<bool> {
+    pub(crate) fn render_next(&mut self, render: &mut impl FnMut(&mut [i16])) -> Result<bool> {
         // WASAPI grants exclusive access to exactly one full interleaved PCM buffer
         // until ReleaseBuffer. Neither the slice nor its pointer escapes this call.
         unsafe {
             match WaitForSingleObject(self.event.0, 100) {
                 WAIT_OBJECT_0 => {
                     let buffer = self.renderer.GetBuffer(self.frames)?;
-                    render(std::slice::from_raw_parts_mut(
-                        buffer.cast(),
-                        self.frames as usize * 2,
-                    ));
+                    render(&mut self.scratch);
+                    std::ptr::copy_nonoverlapping(
+                        self.scratch.as_ptr().cast::<u8>(),
+                        buffer,
+                        self.scratch.len() * size_of::<i16>(),
+                    );
                     self.renderer.ReleaseBuffer(self.frames, 0)?;
                     Ok(true)
                 }
