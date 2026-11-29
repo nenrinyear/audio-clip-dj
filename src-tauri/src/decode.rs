@@ -1,12 +1,8 @@
 //! Decode source files away from the realtime audio callback.
-use crate::mixer::Clip;
-use std::{fs::File, path::Path, sync::Arc};
-use symphonia::core::{
-    audio::SampleBuffer, codecs::DecoderOptions, errors::Error, formats::FormatOptions,
-    io::MediaSourceStream, meta::MetadataOptions, probe::Hint,
-};
+use crate::{mixer::Clip, stream_decode::StreamDecoder};
+use std::{path::Path, sync::Arc};
 
-// Keep memory usage bounded until long-form streaming is connected.
+// Limit the size of resident audio and its resampling workspace.
 const MAX_SAMPLES: usize = 128 * 1024 * 1024;
 
 pub struct DecodedAudio {
@@ -27,82 +23,29 @@ pub fn decode_with_limit(
     cancelled: impl Fn() -> bool,
 ) -> Result<DecodedAudio, String> {
     let max_samples = max_samples.min(MAX_SAMPLES);
-    if output_rate == 0 {
-        return Err("出力サンプルレートが不正です".into());
-    }
-    let file = File::open(path).map_err(|e| format!("音源を開けません: {e}"))?;
-    let stream = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-    let mut format = symphonia::default::get_probe()
-        .format(
-            &hint,
-            stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
-        )
-        .map_err(|e| format!("音源形式を読み取れません: {e}"))?
-        .format;
-    let track = format
-        .default_track()
-        .ok_or("音声トラックが見つかりません")?;
-    let track_id = track.id;
-    let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| format!("音声デコーダーを開けません: {e}"))?;
+    let mut decoder = StreamDecoder::open(path, output_rate)?;
     let mut samples = Vec::new();
-    let mut rate = None;
     loop {
-        if cancelled() {
+        if samples.len() % 2048 == 0 && cancelled() {
             return Err("音源の準備を中止しました".into());
         }
-        let packet = match format.next_packet() {
-            Ok(packet) => packet,
-            Err(Error::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-                break;
-            }
-            Err(error) => return Err(format!("音源を読み取れません: {error}")),
+        let Some(frame) = decoder.source_frame()? else {
+            break;
         };
-        if packet.track_id() != track_id {
-            continue;
-        }
-        let decoded = decoder
-            .decode(&packet)
-            .map_err(|e| format!("音声をデコードできません: {e}"))?;
-        let spec = *decoded.spec();
-        let channels = spec.channels.count();
-        if !(1..=2).contains(&channels) {
-            return Err("モノラルまたはステレオの音源を選択してください".into());
-        }
-        if rate.is_some_and(|previous| previous != spec.rate) {
-            return Err("途中でサンプルレートが変わる音源には対応していません".into());
-        }
-        rate = Some(spec.rate);
-        let mut buffer = SampleBuffer::<f32>::new(decoded.capacity() as u64, spec);
-        buffer.copy_interleaved_ref(decoded);
-        let incoming = buffer.samples().len() / channels * 2;
-        if samples.len().saturating_add(incoming) > max_samples {
+        if samples.len().saturating_add(2) > max_samples {
             return Err("音源がメモリ上限を超えています".into());
         }
-        for frame in buffer.samples().chunks_exact(channels) {
-            let left = frame[0];
-            let right = if channels == 1 { left } else { frame[1] };
-            if !left.is_finite() || !right.is_finite() {
-                return Err("音源に不正なサンプルが含まれています".into());
-            }
-            samples.extend_from_slice(&[left, right]);
-        }
+        samples.extend_from_slice(&frame);
     }
-    let source_rate = rate.ok_or("音声データがありません")?;
-    if source_rate == 0 || samples.is_empty() {
-        return Err("音声データがありません".into());
-    }
+    let source_rate = decoder
+        .source_rate()
+        .filter(|_| !samples.is_empty())
+        .ok_or("音声データがありません")?;
     let frames = samples.len() / 2;
     let duration_seconds = frames as f64 / source_rate as f64;
     let output_frames =
-        (frames as u128 * output_rate as u128).div_ceil(source_rate as u128) as usize;
+        usize::try_from((frames as u128 * output_rate as u128).div_ceil(source_rate as u128))
+            .map_err(|_| "音源がメモリ上限を超えています")?;
     if output_frames > max_samples / 2 {
         return Err("音源がメモリ上限を超えています".into());
     }

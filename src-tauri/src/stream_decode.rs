@@ -101,7 +101,11 @@ impl StreamDecoder {
         self.estimated_frames
     }
 
-    fn source_frame(&mut self) -> Result<Option<[f32; 2]>, String> {
+    pub(crate) fn source_rate(&self) -> Option<u32> {
+        self.source_rate
+    }
+
+    pub(crate) fn source_frame(&mut self) -> Result<Option<[f32; 2]>, String> {
         loop {
             if let Some(frame) = self.packet.get(self.packet_pos).copied() {
                 self.packet_pos += 1;
