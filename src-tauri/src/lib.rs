@@ -220,7 +220,7 @@ async fn prepare_performance(
     test: tauri::State<'_, output_test::OutputTest>,
     monitor: tauri::State<'_, monitor::Monitor>,
 ) -> Result<u32, String> {
-    test.stop();
+    test.stop_and_wait()?;
     state.prepare(&directory, device_id, first_channel, monitor.halt_signal())
 }
 #[tauri::command]

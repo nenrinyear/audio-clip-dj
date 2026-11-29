@@ -15,6 +15,7 @@ pub struct OutputTest {
     generation: Arc<AtomicU64>,
     start_lock: Arc<Mutex<()>>,
     active: Arc<AtomicU64>,
+    worker: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
 fn cancel_if_current(generation: &AtomicU64, token: u64) {
@@ -29,6 +30,27 @@ fn cancel_if_current(generation: &AtomicU64, token: u64) {
 impl OutputTest {
     pub fn stop(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub fn stop_and_wait(&self) -> Result<(), String> {
+        self.stop();
+        let _guard = self.start_lock.lock().map_err(|error| error.to_string())?;
+        self.wait_for_worker()
+    }
+
+    fn wait_for_worker(&self) -> Result<(), String> {
+        let mut worker = self.worker.lock().map_err(|error| error.to_string())?;
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while worker.as_ref().is_some_and(|handle| !handle.is_finished()) {
+            if std::time::Instant::now() >= deadline {
+                return Err("出力テストの機器解放を待っています。再試行してください".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if let Some(handle) = worker.take() {
+            handle.join().map_err(|_| "出力テストが異常終了しました")?;
+        }
+        Ok(())
     }
 
     pub fn activate(&self, token: u64) -> Result<(), String> {
@@ -48,10 +70,11 @@ impl OutputTest {
         if self.generation.load(Ordering::SeqCst) != token {
             return Err("テスト音の開始中に停止しました".into());
         }
+        self.wait_for_worker()?;
         let worker_generation = self.generation.clone();
         let active = self.active.clone();
         let (tx, rx) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
             #[cfg(windows)]
             if let Some(endpoint) = crate::devices::exclusive_base_id(&device_id) {
                 match crate::devices::open_exclusive(endpoint, first_channel) {
@@ -106,6 +129,7 @@ impl OutputTest {
                 }
             }
         });
+        *self.worker.lock().map_err(|error| error.to_string())? = Some(handle);
         match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Ok(())) if self.generation.load(Ordering::SeqCst) == token => Ok(token),
             Ok(Ok(())) => Err("テスト音の開始中に停止しました".into()),
