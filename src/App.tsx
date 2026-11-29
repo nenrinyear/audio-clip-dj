@@ -43,6 +43,8 @@ function App() {
   const [bgmGain, setBgmGain] = useState(1);
   const [effectGain, setEffectGain] = useState(1);
   const [mode, setMode] = useState<"prepare" | "rehearsal" | "live" | "stopped">("prepare");
+  const currentMode = useRef(mode);
+  currentMode.current = mode;
   const previousMode = useRef<"rehearsal" | "live">("rehearsal");
   const [testPlayed, setTestPlayed] = useState(false);
   const [preparationStopped, setPreparationStopped] = useState(false);
@@ -105,7 +107,7 @@ function App() {
     stopCount.current += 1;
     setStopReason("操作者による全停止");
     generation.current = null;
-    if (mode === "prepare") setPreparationStopped(true);
+    if (currentMode.current === "prepare") setPreparationStopped(true);
     setMode(current => current === "prepare" ? current : "stopped");
     setMonitorActive(false);
     setPadErrors({});
@@ -122,7 +124,7 @@ function App() {
       active = false;
       void subscription.then(unlisten => unlisten()).catch(() => {});
     };
-  }, [mode]);
+  }, []);
   async function playPad(pageNumber: number, padNumber: number) {
     const token = generation.current;
     if (token === null) return;
