@@ -31,6 +31,7 @@ struct Telemetry {
     voices: [AtomicU64; VOICES],
     peak: AtomicU32,
     callback_frames: AtomicU32,
+    callback_count: AtomicU64,
     master: AtomicU32,
     bgm_gain: AtomicU32,
     effect_gain: AtomicU32,
@@ -41,6 +42,7 @@ impl Default for Telemetry {
             voices: std::array::from_fn(|_| AtomicU64::new(0)),
             peak: AtomicU32::new(0),
             callback_frames: AtomicU32::new(0),
+            callback_count: AtomicU64::new(0),
             master: AtomicU32::new(1.0_f32.to_bits()),
             bgm_gain: AtomicU32::new(1.0_f32.to_bits()),
             effect_gain: AtomicU32::new(1.0_f32.to_bits()),
@@ -173,14 +175,32 @@ impl Engine {
                 first_channel,
                 consumer,
                 error_producer,
-                thread_stop,
-                monitor_stop,
-                thread_failed,
-                thread_telemetry,
+                thread_stop.clone(),
+                monitor_stop.clone(),
+                thread_failed.clone(),
+                thread_telemetry.clone(),
             ) {
                 Ok((stream, rate)) => {
                     if tx.send(Ok(rate)).is_ok() {
-                        while thread_alive.load(Ordering::SeqCst) {
+                        let mut last_count =
+                            thread_telemetry.callback_count.load(Ordering::Relaxed);
+                        let mut last_progress = std::time::Instant::now();
+                        while thread_alive.load(Ordering::SeqCst)
+                            && thread_failed.load(Ordering::SeqCst) == 0
+                        {
+                            let count = thread_telemetry.callback_count.load(Ordering::Relaxed);
+                            if count != last_count {
+                                last_count = count;
+                                last_progress = std::time::Instant::now();
+                            } else if last_progress.elapsed() > Duration::from_secs(1) {
+                                report_output_failure(
+                                    &thread_failed,
+                                    &thread_stop,
+                                    &monitor_stop,
+                                    INTERRUPTION,
+                                );
+                                break;
+                            }
                             thread::sleep(Duration::from_millis(10));
                         }
                     }
@@ -440,8 +460,12 @@ impl Engine {
                 session.telemetry.callback_frames.load(Ordering::Relaxed),
             )
             .map(std::num::NonZeroU32::get),
-            peak: f32::from_bits(session.telemetry.peak.load(Ordering::Relaxed)),
-            voices,
+            peak: if failure == 0 {
+                f32::from_bits(session.telemetry.peak.load(Ordering::Relaxed))
+            } else {
+                0.0
+            },
+            voices: if failure == 0 { voices } else { Vec::new() },
             errors: std::iter::from_fn(|| session.errors.pop().ok())
                 .filter_map(|(id, code, generation)| {
                     (generation == session.stop.generation())
@@ -714,6 +738,7 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
             });
             slot.store(value, Ordering::Relaxed);
         }
+        telemetry.callback_count.fetch_add(1, Ordering::Relaxed);
     }
 }
 
