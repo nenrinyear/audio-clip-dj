@@ -468,7 +468,7 @@ function App() {
         <label>開始位置（秒）<input type="number" min="0" step="0.1" value={draft.startSeconds} onChange={e => changeDraft({ ...draft, startSeconds: Number(e.target.value) })} /></label>
         <label>終了位置（秒、空欄は最後まで）<input type="number" min="0" step="0.1" value={draft.endSeconds ?? ""} onChange={e => changeDraft({ ...draft, endSeconds: e.target.value === "" ? null : Number(e.target.value) })} /></label>
         <label>フェード（ミリ秒）<input type="number" min="0" value={draft.fadeMs} onChange={e => changeDraft({ ...draft, fadeMs: Number(e.target.value) })} /></label>
-        <label className="check"><input type="checkbox" checked={draft.looping} onChange={e => changeDraft({ ...draft, looping: e.target.checked })} />ループ</label>
+        {draft.kind === "bgm" && <label className="check"><input type="checkbox" checked={draft.looping} onChange={e => changeDraft({ ...draft, looping: e.target.checked })} />ループ</label>}
         <label className="check"><input type="checkbox" checked={draft.enabled} onChange={e => changeDraft({ ...draft, enabled: e.target.checked })} />有効</label>
         <p className="save-state" role="status">{saveState === "saved" ? "保存済み" : saveState === "pending" ? "変更を保存待ち" : saveState === "saving" ? "保存中" : "保存に失敗しました。設定を修正して再試行してください"}</p><div className="actions"><button className="primary" disabled={busy} onClick={() => savePad()}>今すぐ保存</button><button disabled={busy} onClick={() => savePad(true)}>パッドを消去</button></div>
       </fieldset>}</>}</aside>}</div>

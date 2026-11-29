@@ -46,7 +46,7 @@ impl Voice {
             start: range.start,
             end: range.end,
             gain,
-            looping,
+            looping: looping && bgm,
             bgm,
             fade_frames,
             restart_on_repeat: false,
@@ -295,6 +295,19 @@ mod tests {
         )
     }
     #[test]
+    fn effects_play_once_even_if_a_saved_pad_has_loop_enabled() {
+        let stop = StopSignal::default();
+        let generation = stop.generation();
+        let mut mixer = Mixer::new(1, stop);
+        mixer.resume(generation).unwrap();
+        mixer.play(voice(1, false, true, 0), generation).unwrap();
+        let mut output = [0.0; 8];
+        mixer.render(&mut output);
+        assert_eq!(&output[4..], &[0.0; 4]);
+        assert_eq!(mixer.active_voices().count(), 0);
+    }
+
+    #[test]
     fn mixes_and_releases_finished_voices() {
         let stop = StopSignal::default();
         let mut mixer = Mixer::new(1, stop.clone());
@@ -349,7 +362,15 @@ mod tests {
         mixer.play(voice(1, true, true, 2), generation).unwrap();
         mixer.play(voice(2, true, true, 2), generation).unwrap();
         assert!(mixer.play(voice(3, true, true, 2), generation).is_err());
-        mixer.play(voice(4, false, true, 0), generation).unwrap();
+        let effect = Clip {
+            samples: Arc::from([0.5, -0.5, 0.25, -0.25].repeat(3)),
+        };
+        mixer
+            .play(
+                Voice::new(effect, 4, 0..12, 1.0, false, false, 0),
+                generation,
+            )
+            .unwrap();
         let mut out = [0.0; 4];
         mixer.render(&mut out);
         assert_eq!(out, [1.0, -1.0, 0.5, -0.5]);
