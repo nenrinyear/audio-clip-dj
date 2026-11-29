@@ -248,7 +248,7 @@ function App() {
         const error = status.errors[status.errors.length - 1];
         setMessage(`「${error.name}」を再生できません: ${error.reason}`);
       }
-      if (status.failed) { generation.current = null; setRecoveryPending(true); setOutputConfirmed(false); setTestPlayed(false); setMode("stopped"); setStopReason("会場出力の異常"); setMessage("出力機器に異常があります。準備画面に戻り、出力先を確認してください。"); }
+      if (status.failed) { generation.current = null; setRecoveryPending(true); setOutputConfirmed(false); setTestPlayed(false); setMode("stopped"); setStopReason(status.failureReason ?? "会場出力の異常"); setMessage(`${status.failureReason ?? "会場出力に異常があります"}。準備画面に戻り、出力先を確認してください。`); }
     }).catch(error => { if (active && epoch === monitorEpoch.current) setMessage(String(error)); }); }, 150);
     return () => { active = false; window.clearInterval(timer); };
   }, [mode]);

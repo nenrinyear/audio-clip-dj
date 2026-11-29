@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -59,6 +59,7 @@ pub struct VoiceStatus {
 #[serde(rename_all = "camelCase")]
 pub struct EngineStatus {
     pub failed: bool,
+    pub failure_reason: Option<&'static str>,
     pub peak: f32,
     pub callback_frames: Option<u32>,
     pub voices: Vec<VoiceStatus>,
@@ -83,7 +84,7 @@ struct Session {
     errors: Consumer<(usize, u8, u64)>,
     stop: StopSignal,
     alive: Arc<AtomicBool>,
-    failed: Arc<AtomicBool>,
+    failed: Arc<AtomicU8>,
     worker: Option<JoinHandle<()>>,
     rate: u32,
     device_id: String,
@@ -121,7 +122,7 @@ impl Engine {
         let thread_stop = stop.clone();
         let alive = Arc::new(AtomicBool::new(true));
         let thread_alive = alive.clone();
-        let failed = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicU8::new(0));
         let thread_failed = failed.clone();
         let telemetry = Arc::new(Telemetry::default());
         let thread_telemetry = telemetry.clone();
@@ -151,6 +152,7 @@ impl Engine {
                                         &thread_failed,
                                         &thread_stop,
                                         &monitor_stop,
+                                        INTERRUPTION,
                                     );
                                     break;
                                 }
@@ -223,7 +225,7 @@ impl Engine {
     pub fn prepare(&self, path: &Path, pad: &Pad, generation: u64) -> Result<usize, String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
-        if session.failed.load(Ordering::SeqCst) {
+        if session.failed.load(Ordering::SeqCst) != 0 {
             return Err("出力機器に異常があります".into());
         }
         if session.stop.generation() != generation {
@@ -249,7 +251,7 @@ impl Engine {
                 let frames =
                     crate::stream_decode::validated_output_frames(path, session.rate, || {
                         session.stop.generation() != generation
-                            || session.failed.load(Ordering::SeqCst)
+                            || session.failed.load(Ordering::SeqCst) != 0
                     })?;
                 session.validated_bgm_frames.insert(path.to_owned(), frames);
                 frames
@@ -262,7 +264,10 @@ impl Engine {
                 pad.looping,
                 prefix,
                 queue,
-                || session.stop.generation() != generation || session.failed.load(Ordering::SeqCst),
+                || {
+                    session.stop.generation() != generation
+                        || session.failed.load(Ordering::SeqCst) != 0
+                },
             )?;
             let samples = usize::try_from(reader.length())
                 .ok()
@@ -290,7 +295,8 @@ impl Engine {
                     return Err("音源を準備するためのメモリ上限に達しました".into());
                 }
                 let clip = decode::decode_with_limit(path, session.rate, remaining, || {
-                    session.stop.generation() != generation || session.failed.load(Ordering::SeqCst)
+                    session.stop.generation() != generation
+                        || session.failed.load(Ordering::SeqCst) != 0
                 })?
                 .clip;
                 let samples_reserved = clip.samples.len();
@@ -316,7 +322,7 @@ impl Engine {
     pub fn resume(&self, generation: u64) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
-        if session.failed.load(Ordering::SeqCst) {
+        if session.failed.load(Ordering::SeqCst) != 0 {
             return Err("出力機器に異常があります".into());
         }
         if session.stop.generation() != generation {
@@ -330,7 +336,7 @@ impl Engine {
     pub fn play(&self, index: usize, pad: &Pad, generation: u64) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
-        if session.failed.load(Ordering::SeqCst) {
+        if session.failed.load(Ordering::SeqCst) != 0 {
             return Err("出力機器に異常があります".into());
         }
         if !pad.enabled
@@ -419,8 +425,14 @@ impl Engine {
                 })
             })
             .collect();
+        let failure = session.failed.load(Ordering::SeqCst);
         Ok(EngineStatus {
-            failed: session.failed.load(Ordering::SeqCst),
+            failed: failure != 0,
+            failure_reason: match failure {
+                DRIVER_ERROR => Some("オーディオドライバーが出力異常を報告しました"),
+                INTERRUPTION => Some("音声出力が途切れました"),
+                _ => None,
+            },
             callback_frames: std::num::NonZeroU32::new(
                 session.telemetry.callback_frames.load(Ordering::Relaxed),
             )
@@ -448,7 +460,7 @@ impl Engine {
             .map(|guard| {
                 guard
                     .as_ref()
-                    .is_none_or(|session| session.failed.load(Ordering::SeqCst))
+                    .is_none_or(|session| session.failed.load(Ordering::SeqCst) != 0)
             })
             .unwrap_or(true)
     }
@@ -478,8 +490,19 @@ fn error_message(code: u8) -> Option<&'static str> {
     }
 }
 
-fn report_output_failure(failed: &AtomicBool, stop: &StopSignal, monitor_stop: &HaltSignal) {
-    if failed.swap(true, Ordering::SeqCst) {
+const DRIVER_ERROR: u8 = 1;
+const INTERRUPTION: u8 = 2;
+
+fn report_output_failure(
+    failed: &AtomicU8,
+    stop: &StopSignal,
+    monitor_stop: &HaltSignal,
+    reason: u8,
+) {
+    if failed
+        .compare_exchange(0, reason, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         return;
     }
     stop.stop();
@@ -493,7 +516,7 @@ fn open_stream(
     errors: Producer<(usize, u8, u64)>,
     stop: StopSignal,
     monitor_stop: HaltSignal,
-    failed: Arc<AtomicBool>,
+    failed: Arc<AtomicU8>,
     telemetry: Arc<Telemetry>,
 ) -> Result<(cpal::Stream, u32), String> {
     let id: cpal::DeviceId = id.parse().map_err(|e: cpal::Error| e.to_string())?;
@@ -575,7 +598,7 @@ fn build<T: SizedSample + FromSample<f32> + 'static>(
     errors: Producer<(usize, u8, u64)>,
     stop: StopSignal,
     monitor_stop: HaltSignal,
-    failed: Arc<AtomicBool>,
+    failed: Arc<AtomicU8>,
     telemetry: Arc<Telemetry>,
     first_channel: usize,
 ) -> Result<cpal::Stream, String> {
@@ -595,7 +618,7 @@ fn build<T: SizedSample + FromSample<f32> + 'static>(
         .build_output_stream(
             config,
             move |output: &mut [T], _| render(output),
-            move |_| report_output_failure(&failed, &stop, &monitor_stop),
+            move |_| report_output_failure(&failed, &stop, &monitor_stop, DRIVER_ERROR),
             None,
         )
         .map_err(|error| error.to_string())
@@ -607,7 +630,7 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
     mut errors: Producer<(usize, u8, u64)>,
     stop: StopSignal,
     monitor_stop: HaltSignal,
-    failed: Arc<AtomicBool>,
+    failed: Arc<AtomicU8>,
     telemetry: Arc<Telemetry>,
     first_channel: usize,
 ) -> impl FnMut(&mut [T]) + use<T> {
@@ -620,9 +643,9 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
             && now
                 .duration_since(last)
                 .map_or(true, |gap| gap > Duration::from_secs(1))
-            && !failed.load(Ordering::SeqCst)
+            && failed.load(Ordering::SeqCst) == 0
         {
-            report_output_failure(&failed, &stop, &monitor_stop);
+            report_output_failure(&failed, &stop, &monitor_stop, INTERRUPTION);
         }
 
         // Observe emergency stop before consuming commands, including a subsequent resume.
@@ -657,7 +680,7 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
             if let Some(id) = mixer.take_stream_error() {
                 let _ = errors.push((id, 3, stop.generation()));
             }
-            if failed.load(Ordering::SeqCst) {
+            if failed.load(Ordering::SeqCst) != 0 {
                 stereo.fill(0.0);
             }
             for sample in stereo.iter() {
@@ -845,7 +868,7 @@ mod tests {
         let (errors, _) = RingBuffer::new(4);
         let stop = StopSignal::default();
         let monitor = crate::monitor::Monitor::default();
-        let failed = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicU8::new(0));
         let mut render = output_renderer::<f32>(
             2,
             consumer,
@@ -876,7 +899,7 @@ mod tests {
         thread::sleep(Duration::from_millis(1100));
         render(&mut buffer);
         assert_eq!(buffer, [0.0; 4]);
-        assert!(failed.load(Ordering::SeqCst));
+        assert_eq!(failed.load(Ordering::SeqCst), INTERRUPTION);
         assert_ne!(generation, stop.generation());
         assert_eq!(monitor.generation() & 1, 1);
     }
@@ -952,13 +975,16 @@ mod tests {
 
     #[test]
     fn venue_failure_stops_venue_and_latches_monitor() {
-        let failed = std::sync::atomic::AtomicBool::new(false);
+        let failed = std::sync::atomic::AtomicU8::new(0);
         let stop = crate::mixer::StopSignal::default();
         let monitor = crate::monitor::Monitor::default();
         let old_venue = stop.generation();
         let old_monitor = monitor.generation();
-        super::report_output_failure(&failed, &stop, &monitor.halt_signal());
-        assert!(failed.load(std::sync::atomic::Ordering::SeqCst));
+        super::report_output_failure(&failed, &stop, &monitor.halt_signal(), super::DRIVER_ERROR);
+        assert_eq!(
+            failed.load(std::sync::atomic::Ordering::SeqCst),
+            super::DRIVER_ERROR
+        );
         assert_ne!(stop.generation(), old_venue);
         assert_ne!(monitor.generation(), old_monitor);
         assert_eq!(monitor.generation() & 1, 1);

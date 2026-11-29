@@ -24,6 +24,7 @@ pub struct PadError {
 #[serde(rename_all = "camelCase")]
 pub struct PerformanceStatus {
     failed: bool,
+    failure_reason: Option<&'static str>,
     peak: f32,
     callback_frames: Option<u32>,
     playing: Vec<PlayingPad>,
@@ -164,6 +165,7 @@ impl Performance {
             .collect();
         Ok(PerformanceStatus {
             failed: status.failed,
+            failure_reason: status.failure_reason,
             peak: status.peak,
             callback_frames: status.callback_frames,
             playing,
