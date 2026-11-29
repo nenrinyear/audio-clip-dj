@@ -644,6 +644,38 @@ mod tests {
     use super::{error_code, error_message};
 
     #[test]
+    #[ignore = "requires an explicitly selected Core Audio output by name"]
+    #[cfg(target_os = "macos")]
+    fn core_audio_opens_selected_device_silently() {
+        let name = std::env::var("AUDIO_CLIP_DJ_TEST_OUTPUT").expect("set the output device name");
+        let devices: Vec<_> = crate::devices::outputs()
+            .unwrap()
+            .into_iter()
+            .filter(|device| device.name == name)
+            .collect();
+        assert_eq!(devices.len(), 1, "test output name must be unique");
+        let monitor = crate::monitor::Monitor::default();
+        let engine = super::Engine::default();
+        let id = devices[0].id.clone();
+        let rate = engine.open(id.clone(), 0, monitor.halt_signal()).unwrap();
+        assert_eq!(engine.routing().unwrap(), Some((id, 0)));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let status = engine.status().unwrap();
+            assert!(!status.failed);
+            assert_eq!(status.peak, 0.0);
+            assert!(status.voices.is_empty());
+            if let Some(frames) = status.callback_frames {
+                eprintln!("Core Audio: {rate} Hz, {frames} callback frames");
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "no output callback");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        engine.close();
+    }
+
+    #[test]
     fn venue_failure_stops_venue_and_latches_monitor() {
         let failed = std::sync::atomic::AtomicBool::new(false);
         let stop = crate::mixer::StopSignal::default();
