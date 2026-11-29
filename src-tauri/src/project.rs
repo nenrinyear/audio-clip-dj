@@ -94,9 +94,12 @@ impl Project {
                     return Err(format!("Invalid playback settings for {}", pad.name));
                 }
                 if let Some(key) = &pad.key {
-                    let key = key.trim().to_ascii_lowercase();
+                    let key = key.trim().to_lowercase();
                     if key.is_empty() || key == "escape" || !keys.insert(key) {
-                        return Err(format!("Invalid or duplicate key for {}", pad.name));
+                        return Err(format!(
+                            "{} / {}: 使用できないキー、または重複したキーです",
+                            page.name, pad.name
+                        ));
                     }
                 }
             }
