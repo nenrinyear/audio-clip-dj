@@ -5,7 +5,7 @@ use cpal::{
 };
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     mpsc,
 };
 use std::time::Duration;
@@ -87,7 +87,13 @@ impl OutputTest {
                             first_channel,
                             token,
                         );
-                        if tx.send(Ok(())).is_ok() {
+                        let ready = match stream.render_next(&mut render) {
+                            Ok(true) => Ok(()),
+                            Ok(false) => Err("テスト出力の音声バッファが届きません".into()),
+                            Err(error) => Err(error.to_string()),
+                        };
+                        let can_play = ready.is_ok();
+                        if tx.send(ready).is_ok() && can_play {
                             while worker_generation.load(Ordering::SeqCst) == token {
                                 if !matches!(stream.render_next(&mut render), Ok(true)) {
                                     break;
@@ -158,15 +164,67 @@ fn open_stream(
     if config.channels < 2 {
         return Err("ステレオ出力が必要です".into());
     }
+    let received = Arc::new(AtomicBool::new(false));
+    let cancellation = signal.clone();
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, config, signal, active, first_channel, token)?,
-        SampleFormat::F64 => build::<f64>(&device, config, signal, active, first_channel, token)?,
-        SampleFormat::I16 => build::<i16>(&device, config, signal, active, first_channel, token)?,
-        SampleFormat::I32 => build::<i32>(&device, config, signal, active, first_channel, token)?,
-        SampleFormat::U16 => build::<u16>(&device, config, signal, active, first_channel, token)?,
+        SampleFormat::F32 => build::<f32>(
+            &device,
+            config,
+            signal,
+            active,
+            first_channel,
+            token,
+            received.clone(),
+        )?,
+        SampleFormat::F64 => build::<f64>(
+            &device,
+            config,
+            signal,
+            active,
+            first_channel,
+            token,
+            received.clone(),
+        )?,
+        SampleFormat::I16 => build::<i16>(
+            &device,
+            config,
+            signal,
+            active,
+            first_channel,
+            token,
+            received.clone(),
+        )?,
+        SampleFormat::I32 => build::<i32>(
+            &device,
+            config,
+            signal,
+            active,
+            first_channel,
+            token,
+            received.clone(),
+        )?,
+        SampleFormat::U16 => build::<u16>(
+            &device,
+            config,
+            signal,
+            active,
+            first_channel,
+            token,
+            received.clone(),
+        )?,
         other => return Err(format!("このサンプル形式には対応していません: {other}")),
     };
     stream.play().map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(1);
+    while !received.load(Ordering::Acquire) {
+        if cancellation.load(Ordering::SeqCst) != token {
+            return Err("テスト音の開始中に停止しました".into());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("テスト出力の音声バッファが届きません".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
     Ok(stream)
 }
 
@@ -177,6 +235,7 @@ fn build<T: SizedSample + FromSample<f32> + 'static>(
     active: Arc<AtomicU64>,
     first_channel: usize,
     token: u64,
+    received: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, String> {
     let error_signal = signal.clone();
     let mut render = test_renderer(
@@ -190,7 +249,10 @@ fn build<T: SizedSample + FromSample<f32> + 'static>(
     device
         .build_output_stream(
             config,
-            move |output: &mut [T], _| render(output),
+            move |output: &mut [T], _| {
+                render(output);
+                received.store(true, Ordering::Release);
+            },
             move |_| cancel_if_current(&error_signal, token),
             None,
         )
