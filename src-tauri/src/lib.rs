@@ -97,12 +97,33 @@ fn list_outputs() -> Result<Vec<devices::OutputDevice>, String> {
 }
 
 #[tauri::command]
-fn start_output_test(
+async fn start_output_test(
     device_id: String,
     first_channel: usize,
+    venue_device_id: Option<String>,
+    venue_first_channel: Option<usize>,
+    state: tauri::State<'_, output_test::OutputTest>,
+) -> Result<u64, String> {
+    if let Some(venue_channel) = venue_first_channel {
+        devices::check_channel_conflict(
+            venue_device_id.as_deref(),
+            venue_channel,
+            &device_id,
+            first_channel,
+        )?;
+    }
+    let test = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || test.start(device_id, first_channel))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn activate_output_test(
+    token: u64,
     state: tauri::State<'_, output_test::OutputTest>,
 ) -> Result<(), String> {
-    state.start(device_id, first_channel)
+    state.activate(token)
 }
 
 #[tauri::command]
@@ -254,6 +275,7 @@ pub fn run() {
             load_waveform,
             list_outputs,
             start_output_test,
+            activate_output_test,
             stop_output_test,
             check_monitor_conflict,
             start_monitor_test,

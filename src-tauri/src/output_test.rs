@@ -1,4 +1,4 @@
-//! Short, bounded output test on an explicitly selected device.
+//! Explicitly armed, hold-to-play test tone on a selected output.
 use cpal::{
     FromSample, SampleFormat, SizedSample, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
@@ -10,10 +10,11 @@ use std::sync::{
 };
 use std::time::Duration;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct OutputTest {
     generation: Arc<AtomicU64>,
-    start_lock: Mutex<()>,
+    start_lock: Arc<Mutex<()>>,
+    active: Arc<AtomicU64>,
 }
 
 fn cancel_if_current(generation: &AtomicU64, token: u64) {
@@ -30,7 +31,15 @@ impl OutputTest {
         self.generation.fetch_add(1, Ordering::SeqCst);
     }
 
-    pub fn start(&self, device_id: String, first_channel: usize) -> Result<(), String> {
+    pub fn activate(&self, token: u64) -> Result<(), String> {
+        if self.generation.load(Ordering::SeqCst) != token {
+            return Err("テスト音は停止しています".into());
+        }
+        self.active.store(token, Ordering::SeqCst);
+        Ok(())
+    }
+
+    pub fn start(&self, device_id: String, first_channel: usize) -> Result<u64, String> {
         let token = self
             .generation
             .fetch_add(1, Ordering::SeqCst)
@@ -40,15 +49,22 @@ impl OutputTest {
             return Err("テスト音の開始中に停止しました".into());
         }
         let worker_generation = self.generation.clone();
+        let active = self.active.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let result = open_stream(&device_id, first_channel, worker_generation.clone(), token);
+            let result = open_stream(
+                &device_id,
+                first_channel,
+                worker_generation.clone(),
+                active,
+                token,
+            );
             match result {
                 Ok(stream) => {
                     if tx.send(Ok(())).is_err() {
                         cancel_if_current(&worker_generation, token);
                     }
-                    for _ in 0..100 {
+                    loop {
                         if worker_generation.load(Ordering::SeqCst) != token {
                             break;
                         }
@@ -64,7 +80,7 @@ impl OutputTest {
             }
         });
         match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(())) if self.generation.load(Ordering::SeqCst) == token => Ok(()),
+            Ok(Ok(())) if self.generation.load(Ordering::SeqCst) == token => Ok(token),
             Ok(Ok(())) => Err("テスト音の開始中に停止しました".into()),
             Ok(Err(error)) => Err(error),
             Err(_) => {
@@ -79,6 +95,7 @@ fn open_stream(
     id: &str,
     first_channel: usize,
     signal: Arc<AtomicU64>,
+    active: Arc<AtomicU64>,
     token: u64,
 ) -> Result<cpal::Stream, String> {
     let id: cpal::DeviceId = id.parse().map_err(|e: cpal::Error| e.to_string())?;
@@ -91,11 +108,11 @@ fn open_stream(
         return Err("ステレオ出力が必要です".into());
     }
     let stream = match format {
-        SampleFormat::F32 => build::<f32>(&device, config, signal, first_channel, token)?,
-        SampleFormat::F64 => build::<f64>(&device, config, signal, first_channel, token)?,
-        SampleFormat::I16 => build::<i16>(&device, config, signal, first_channel, token)?,
-        SampleFormat::I32 => build::<i32>(&device, config, signal, first_channel, token)?,
-        SampleFormat::U16 => build::<u16>(&device, config, signal, first_channel, token)?,
+        SampleFormat::F32 => build::<f32>(&device, config, signal, active, first_channel, token)?,
+        SampleFormat::F64 => build::<f64>(&device, config, signal, active, first_channel, token)?,
+        SampleFormat::I16 => build::<i16>(&device, config, signal, active, first_channel, token)?,
+        SampleFormat::I32 => build::<i32>(&device, config, signal, active, first_channel, token)?,
+        SampleFormat::U16 => build::<u16>(&device, config, signal, active, first_channel, token)?,
         other => return Err(format!("このサンプル形式には対応していません: {other}")),
     };
     stream.play().map_err(|e| e.to_string())?;
@@ -106,6 +123,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     device: &cpal::Device,
     config: StreamConfig,
     signal: Arc<AtomicU64>,
+    active: Arc<AtomicU64>,
     first_channel: usize,
     token: u64,
 ) -> Result<cpal::Stream, String> {
@@ -118,13 +136,13 @@ fn build<T: SizedSample + FromSample<f32>>(
             config,
             move |output: &mut [T], _| {
                 for frame in output.chunks_mut(channels) {
-                    let enabled = signal.load(Ordering::Relaxed) == token && position < rate;
+                    let enabled = signal.load(Ordering::SeqCst) == token
+                        && active.load(Ordering::SeqCst) == token;
                     let edge = (rate / 100).max(1);
-                    let envelope = (position as f32 / edge as f32)
-                        .min(1.0)
-                        .min((rate.saturating_sub(position)) as f32 / edge as f32);
+                    let envelope = (position as f32 / edge as f32).min(1.0);
                     let value = if enabled {
-                        ((position as f32 * 440.0 * std::f32::consts::TAU) / rate as f32).sin()
+                        (((position % rate) as f32 * 440.0 * std::f32::consts::TAU) / rate as f32)
+                            .sin()
                             * 0.03
                             * envelope
                     } else {
@@ -138,7 +156,13 @@ fn build<T: SizedSample + FromSample<f32>>(
                             value,
                         ));
                     }
-                    position = position.saturating_add(1);
+                    if enabled {
+                        position = if position >= rate * 2 {
+                            rate
+                        } else {
+                            position + 1
+                        };
+                    }
                 }
             },
             move |_| {
@@ -152,6 +176,22 @@ fn build<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activation_requires_the_current_uncancelled_generation() {
+        let test = OutputTest::default();
+        let token = test.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        assert_eq!(test.active.load(Ordering::SeqCst), 0);
+        test.activate(token).unwrap();
+        assert_eq!(test.active.load(Ordering::SeqCst), token);
+        test.stop();
+        assert!(test.activate(token).is_err());
+        assert_ne!(test.generation.load(Ordering::SeqCst), token);
+        let newer = test.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        assert!(test.activate(token).is_err());
+        test.activate(newer).unwrap();
+        assert_eq!(test.active.load(Ordering::SeqCst), newer);
+    }
+
     #[test]
     fn stop_is_not_blocked_by_device_start_and_cancels_only_current_tone() {
         let test = OutputTest::default();

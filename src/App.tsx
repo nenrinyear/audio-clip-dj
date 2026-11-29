@@ -44,6 +44,7 @@ function App() {
   const [mode, setMode] = useState<"prepare" | "rehearsal" | "live" | "stopped">("prepare");
   const previousMode = useRef<"rehearsal" | "live">("rehearsal");
   const [testPlayed, setTestPlayed] = useState(false);
+  const testHold = useRef<{ held: boolean; pending: boolean } | null>(null);
   const [outputConfirmed, setOutputConfirmed] = useState(false);
   const generation = useRef<number | null>(null);
   const stopCount = useRef(0);
@@ -95,6 +96,7 @@ function App() {
   }, [draft, saveState]);
 
   async function stopAll() {
+    endOutputTest();
     stopCount.current += 1;
     setStopReason("操作者による全停止");
     generation.current = null;
@@ -208,15 +210,66 @@ function App() {
     return false;
   }, [monitorDeviceId, monitorFirstChannel, outputId, firstChannel]);
 
-  async function startMonitorTest() {
-    if (!monitorDeviceId) { setMessage("試聴用機器を選択してください。"); return; }
-    if (monitorConflict) { setMessage("試聴用チャンネルは会場用と重なっています。"); return; }
-    await run(async () => {
-      const rate = await invoke<number>("start_monitor_test", { deviceId: monitorDeviceId, firstChannel: monitorFirstChannel, gain: monitorGain });
-      setMonitorAppliedRate(rate);
-      setMonitorActive(true);
-      setMessage(`試聴の出力 ${monitorFirstChannel + 1}–${monitorFirstChannel + 2} でテスト音を再生します（適用 ${rate} Hz）。`);
-    });
+  function endOutputTest() {
+    const hold = testHold.current;
+    if (!hold) return;
+    hold.held = false;
+    void invoke("stop_output_test").catch(error => setMessage(String(error)));
+    if (!hold.pending) testHold.current = null;
+  }
+
+  useEffect(() => {
+    const release = () => endOutputTest();
+    const visibility = () => { if (document.hidden) release(); };
+    window.addEventListener("blur", release);
+    document.addEventListener("visibilitychange", visibility);
+    return () => { release(); window.removeEventListener("blur", release); document.removeEventListener("visibilitychange", visibility); };
+  }, []);
+
+  async function beginOutputTest(monitor: boolean) {
+    if (testHold.current) return;
+    const deviceId = monitor ? monitorDeviceId : outputId;
+    const channel = monitor ? monitorFirstChannel : firstChannel;
+    if (!deviceId || (monitor && monitorConflict)) return;
+    const hold = { held: true, pending: true };
+    testHold.current = hold;
+    setMessage("");
+    if (!monitor) { setTestPlayed(false); setOutputConfirmed(false); }
+    try {
+      const token = await invoke<number>("start_output_test", { deviceId, firstChannel: channel, venueDeviceId: monitor ? outputId || null : null, venueFirstChannel: monitor ? firstChannel : null });
+      if (!hold.held) { await invoke("stop_output_test"); return; }
+      await invoke("activate_output_test", { token });
+      if (hold.held) {
+        if (!monitor) setTestPlayed(true);
+        setMessage(`${monitor ? "試聴" : "会場"}出力 ${channel + 1}–${channel + 2} のテスト音を再生中です。`);
+      }
+    } catch (error) {
+      if (hold.held) setMessage(String(error));
+    } finally {
+      hold.pending = false;
+      if (!hold.held && testHold.current === hold) testHold.current = null;
+    }
+  }
+
+  function testButton(monitor: boolean) {
+    return {
+      onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
+        if (event.button !== 0) return;
+        event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
+        void beginOutputTest(monitor);
+      },
+      onPointerUp: endOutputTest,
+      onPointerCancel: endOutputTest,
+      onLostPointerCapture: endOutputTest,
+      onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+        if ((event.key === " " || event.key === "Enter") && !event.repeat) { event.preventDefault(); void beginOutputTest(monitor); }
+      },
+      onKeyUp: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+        if (event.key === " " || event.key === "Enter") { event.preventDefault(); endOutputTest(); }
+      },
+      onBlur: endOutputTest,
+      onContextMenu: (event: React.MouseEvent<HTMLButtonElement>) => event.preventDefault(),
+    };
   }
 
   async function audition(pad: Pad | null | undefined, fromDraft: boolean) {
@@ -357,7 +410,7 @@ function App() {
   return <main>
     <header><div><h1>Audio Clip DJ</h1><span className="status">{mode === "prepare" ? "準備モード" : mode === "rehearsal" ? "リハーサル" : mode === "live" ? "本番中" : `全停止中：${stopReason}`}</span></div><div className="actions"><button className="emergency" onClick={stopAll}>全停止 Esc</button><button disabled={busy || mode !== "prepare"} onClick={refreshOutputs}>出力機器</button><button disabled={busy || mode !== "prepare"} onClick={() => chooseProject(true)}>新規作成</button><button disabled={busy || mode !== "prepare"} onClick={() => chooseProject(false)}>開く</button></div></header>
     <div className="notice">再生・試聴・全停止は実装済みです。遅延・機器の切断・復帰を含む実機での受け入れ検証は完了していません。</div>
-    {showOutputs && <section className="output-settings"><h2>出力機器</h2><p>このコンピュータで使う会場用機器と試聴用機器を選択します。サンプルレートとバッファは機器の推奨値が初期値となり、実際に適用したサンプルレートを再生開始後に表示します。</p><label>出力先<select value={outputId} onChange={e => { setOutputConfirmed(false); setTestPlayed(false); setOutputId(e.target.value); localStorage.setItem("outputDeviceId", e.target.value); setFirstChannel(Number(localStorage.getItem(`outputChannel:${e.target.value}`) || "0")); }}><option value="">選択してください</option><option disabled value="wasapi-exclusive-unavailable">WASAPI 排他（開発中）</option>{outputId && !outputs.some(device => device.id === outputId) && <option value={outputId}>保存した機器が見つかりません</option>}{outputs.map(device => <option key={device.id} value={device.id}>{device.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : device.backend} / {device.name}</option>)}</select></label>{output && <label>会場用チャンネル<select value={firstChannel} onChange={e => { const value = Number(e.target.value); setOutputConfirmed(false); setTestPlayed(false); setFirstChannel(value); localStorage.setItem(`outputChannel:${outputId}`, String(value)); }}>{!Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).includes(firstChannel) && <option value={firstChannel}>保存したチャンネルが見つかりません</option>}{Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>出力 {channel + 1}–{channel + 2}</option>)}</select></label>}{outputs.filter(device => device.id === outputId).map(device => <p key={device.id}>対応形式 {device.configurations.map(config => `${config.channels}ch ${config.minSampleRate}–${config.maxSampleRate} Hz ${config.sampleFormat}`).join(" / ") || "取得できません"}</p>)}<button disabled={busy || !outputs.some(device => device.id === outputId)} onClick={() => run(async () => { await invoke("start_output_test", { deviceId: outputId, firstChannel }); setTestPlayed(true); setOutputConfirmed(false); setMessage(`選択した機器の出力 ${firstChannel + 1}–${firstChannel + 2} でテスト音を1秒間再生します。`); })}>テスト音を再生</button> <label className="check"><input type="checkbox" disabled={!testPlayed} checked={outputConfirmed} onChange={event => setOutputConfirmed(event.target.checked)} />選択した会場用出力でテスト音を確認した</label><button onClick={() => invoke("stop_output_test")}>テスト音を停止</button> <button disabled={busy} onClick={refreshOutputs}>再検出</button> <div className="monitor-settings"><h3>試聴出力</h3><p>会場と重ならない端子で音源を試聴できます。試聴の機器が切れても会場出力は継続します。</p><label>試聴用機器<select value={monitorDeviceId} onChange={e => { setMonitorDeviceId(e.target.value); localStorage.setItem("monitorDeviceId", e.target.value); setMonitorFirstChannel(Number(localStorage.getItem(`monitorChannel:${e.target.value}`) || "0")); setMonitorAppliedRate(null); setMonitorStatus(null); }}><option value="">未選択</option>{outputs.map(device => <option key={device.id} value={device.id}>{device.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : device.backend} / {device.name}</option>)}</select></label>{monitorOutput && <label>試聴用チャンネル<select value={monitorFirstChannel} onChange={e => { setMonitorFirstChannel(Number(e.target.value)); localStorage.setItem(`monitorChannel:${monitorDeviceId}`, String(e.target.value)); setMonitorAppliedRate(null); }}><option value="">選択してください</option>{Array.from({ length: Math.floor(monitorChannelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>{outputId === monitorDeviceId && channel === firstChannel ? `出力 ${channel + 1}–${channel + 2}（会場使用中）` : `出力 ${channel + 1}–${channel + 2}`}</option>)}</select></label>}{monitorConflict && <p className="conflict" role="alert">試聴用チャンネルは会場用チャンネルと重なっています。別の端子を選択してください。</p>}{!monitorConflict && monitorFirstChannel % 2 !== 0 && <p className="conflict" role="alert">ステレオのチャンネルペアを選択してください。</p>}<label className="master">試聴音量 {Math.round(monitorGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={monitorGain} onChange={e => { const value = Number(e.target.value); setMonitorGain(value); localStorage.setItem("monitorGain", String(value)); }} /></label>{monitorAppliedRate !== null && <small>試聴の適用サンプルレート {monitorAppliedRate} Hz</small>}{monitorStatus?.failed && <small className="conflict">試聴出力に異常があります（会場出力は継続中）</small>}<button disabled={busy || !monitorDeviceId || monitorConflict} onClick={() => void startMonitorTest()}>試聴のテスト音を再生</button>{monitorActive && <button disabled={busy} onClick={() => void stopMonitor()}>試聴を停止</button>}<button onClick={() => setShowOutputs(false)}>閉じる</button></div></section>}
+    {showOutputs && <section className="output-settings"><h2>出力機器</h2><p>このコンピュータで使う会場用機器と試聴用機器を選択します。サンプルレートとバッファは機器の推奨値が初期値となり、実際に適用したサンプルレートを再生開始後に表示します。</p><label>出力先<select value={outputId} onChange={e => { setOutputConfirmed(false); setTestPlayed(false); setOutputId(e.target.value); localStorage.setItem("outputDeviceId", e.target.value); setFirstChannel(Number(localStorage.getItem(`outputChannel:${e.target.value}`) || "0")); }}><option value="">選択してください</option><option disabled value="wasapi-exclusive-unavailable">WASAPI 排他（開発中）</option>{outputId && !outputs.some(device => device.id === outputId) && <option value={outputId}>保存した機器が見つかりません</option>}{outputs.map(device => <option key={device.id} value={device.id}>{device.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : device.backend} / {device.name}</option>)}</select></label>{output && <label>会場用チャンネル<select value={firstChannel} onChange={e => { const value = Number(e.target.value); setOutputConfirmed(false); setTestPlayed(false); setFirstChannel(value); localStorage.setItem(`outputChannel:${outputId}`, String(value)); }}>{!Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).includes(firstChannel) && <option value={firstChannel}>保存したチャンネルが見つかりません</option>}{Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>出力 {channel + 1}–{channel + 2}</option>)}</select></label>}{outputs.filter(device => device.id === outputId).map(device => <p key={device.id}>対応形式 {device.configurations.map(config => `${config.channels}ch ${config.minSampleRate}–${config.maxSampleRate} Hz ${config.sampleFormat}`).join(" / ") || "取得できません"}</p>)}<button disabled={busy || !outputs.some(device => device.id === outputId)} {...testButton(false)}>押して会場出力をテスト</button> <label className="check"><input type="checkbox" disabled={!testPlayed} checked={outputConfirmed} onChange={event => setOutputConfirmed(event.target.checked)} />選択した会場用出力でテスト音を確認した</label> <button disabled={busy} onClick={refreshOutputs}>再検出</button> <div className="monitor-settings"><h3>試聴出力</h3><p>会場と重ならない端子で音源を試聴できます。試聴の機器が切れても会場出力は継続します。</p><label>試聴用機器<select value={monitorDeviceId} onChange={e => { setMonitorDeviceId(e.target.value); localStorage.setItem("monitorDeviceId", e.target.value); setMonitorFirstChannel(Number(localStorage.getItem(`monitorChannel:${e.target.value}`) || "0")); setMonitorAppliedRate(null); setMonitorStatus(null); }}><option value="">未選択</option>{outputs.map(device => <option key={device.id} value={device.id}>{device.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : device.backend} / {device.name}</option>)}</select></label>{monitorOutput && <label>試聴用チャンネル<select value={monitorFirstChannel} onChange={e => { setMonitorFirstChannel(Number(e.target.value)); localStorage.setItem(`monitorChannel:${monitorDeviceId}`, String(e.target.value)); setMonitorAppliedRate(null); }}><option value="">選択してください</option>{Array.from({ length: Math.floor(monitorChannelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>{outputId === monitorDeviceId && channel === firstChannel ? `出力 ${channel + 1}–${channel + 2}（会場使用中）` : `出力 ${channel + 1}–${channel + 2}`}</option>)}</select></label>}{monitorConflict && <p className="conflict" role="alert">試聴用チャンネルは会場用チャンネルと重なっています。別の端子を選択してください。</p>}{!monitorConflict && monitorFirstChannel % 2 !== 0 && <p className="conflict" role="alert">ステレオのチャンネルペアを選択してください。</p>}<label className="master">試聴音量 {Math.round(monitorGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={monitorGain} onChange={e => { const value = Number(e.target.value); setMonitorGain(value); localStorage.setItem("monitorGain", String(value)); }} /></label>{monitorAppliedRate !== null && <small>試聴の適用サンプルレート {monitorAppliedRate} Hz</small>}{monitorStatus?.failed && <small className="conflict">試聴出力に異常があります（会場出力は継続中）</small>}<button disabled={busy || !monitorDeviceId || monitorConflict} {...testButton(true)}>押して試聴出力をテスト</button>{monitorActive && <button disabled={busy} onClick={() => void stopMonitor()}>試聴を停止</button>}<button onClick={() => { endOutputTest(); setShowOutputs(false); }}>閉じる</button></div></section>}
     {nameDialog && <div className="modal-backdrop"><form className="modal" onSubmit={event => { event.preventDefault(); void submitName(); }}><h2>{nameDialog.kind === "project" ? "プロジェクト名" : "ページ名"}</h2><label>名前<input autoFocus value={nameDialog.value} onChange={event => setNameDialog({ ...nameDialog, value: event.target.value })} /></label><div className="actions"><button type="submit" className="primary" disabled={busy || !nameDialog.value.trim()}>作成</button><button type="button" disabled={busy} onClick={() => setNameDialog(null)}>キャンセル</button></div></form></div>}
     {message && <div className="message" role="status">{message}</div>}
     {!project ? <section className="empty"><h2>プロジェクトを開く</h2><p>公演ごとにフォルダを作成し、音源とパッドの設定を保存します。</p><button onClick={() => chooseProject(true)} disabled={busy}>新規プロジェクト</button></section> : <>
