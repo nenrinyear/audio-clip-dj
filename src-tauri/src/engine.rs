@@ -145,17 +145,20 @@ impl Engine {
                         );
                         if tx.send(Ok(stream.rate)).is_ok() {
                             while thread_alive.load(Ordering::SeqCst) {
-                                if !matches!(stream.render_next(&mut render), Ok(true))
-                                    && thread_alive.load(Ordering::SeqCst)
-                                {
+                                let reason = match stream.render_next(&mut render) {
+                                    Ok(true) => continue,
+                                    Ok(false) => INTERRUPTION,
+                                    Err(_) => DRIVER_ERROR,
+                                };
+                                if thread_alive.load(Ordering::SeqCst) {
                                     report_output_failure(
                                         &thread_failed,
                                         &thread_stop,
                                         &monitor_stop,
-                                        INTERRUPTION,
+                                        reason,
                                     );
-                                    break;
                                 }
+                                break;
                             }
                         }
                     }
