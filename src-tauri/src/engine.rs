@@ -135,6 +135,7 @@ impl Engine {
                             consumer,
                             error_producer,
                             thread_stop.clone(),
+                            monitor_stop.clone(),
                             thread_failed.clone(),
                             thread_telemetry,
                             first_channel,
@@ -443,7 +444,9 @@ fn error_message(code: u8) -> Option<&'static str> {
 }
 
 fn report_output_failure(failed: &AtomicBool, stop: &StopSignal, monitor_stop: &HaltSignal) {
-    failed.store(true, Ordering::SeqCst);
+    if failed.swap(true, Ordering::SeqCst) {
+        return;
+    }
     stop.stop();
     monitor_stop.halt();
 }
@@ -548,6 +551,7 @@ fn build<T: SizedSample + FromSample<f32> + 'static>(
         commands,
         errors,
         render_stop,
+        monitor_stop.clone(),
         render_failed,
         telemetry,
         first_channel,
@@ -567,12 +571,25 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
     mut commands: Consumer<Command>,
     mut errors: Producer<(usize, u8, u64)>,
     stop: StopSignal,
+    monitor_stop: HaltSignal,
     failed: Arc<AtomicBool>,
     telemetry: Arc<Telemetry>,
     first_channel: usize,
 ) -> impl FnMut(&mut [T]) + use<T> {
     let mut mixer = Mixer::new(VOICES, stop.clone());
+    let mut last_callback = None;
     move |output| {
+        // Wall time includes system suspend. A clock jump also fails closed.
+        let now = std::time::SystemTime::now();
+        if let Some(last) = last_callback.replace(now)
+            && now
+                .duration_since(last)
+                .map_or(true, |gap| gap > Duration::from_secs(1))
+            && !failed.load(Ordering::SeqCst)
+        {
+            report_output_failure(&failed, &stop, &monitor_stop);
+        }
+
         // Observe emergency stop before consuming commands, including a subsequent resume.
         mixer.render(&mut []);
         while let Ok(command) = commands.pop() {
