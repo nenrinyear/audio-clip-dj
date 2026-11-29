@@ -14,4 +14,4 @@ Audio Clip DJ is a macOS and Windows soundboard for live events, built with Rust
 
 - Preserve project portability between macOS and Windows. Keep machine-specific audio device assignments out of portable project data.
 - Run relevant Rust and frontend checks before committing. Document checks that require unavailable hardware.
-- Keep changes focused and commit in reviewable increments.
+- Keep changes focused and commit in reviewable increments. Commit completed work for each task unless the user explicitly requests otherwise.
