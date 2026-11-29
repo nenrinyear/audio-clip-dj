@@ -18,6 +18,7 @@ pub struct StreamDecoder {
     decoder: Box<dyn Decoder>,
     track_id: u32,
     output_rate: u32,
+    estimated_frames: Option<u64>,
     source_rate: Option<u32>,
     packet: Vec<[f32; 2]>,
     packet_pos: usize,
@@ -53,6 +54,17 @@ impl StreamDecoder {
             .default_track()
             .ok_or("音声トラックが見つかりません")?;
         let track_id = track.id;
+        let estimated_frames = track
+            .codec_params
+            .n_frames
+            .zip(track.codec_params.sample_rate)
+            .filter(|&(_, rate)| rate != 0)
+            .and_then(|(frames, rate)| {
+                u64::try_from(
+                    (u128::from(frames) * u128::from(output_rate)).div_ceil(u128::from(rate)),
+                )
+                .ok()
+            });
         let decoder = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
             .map_err(|e| format!("音声デコーダーを開けません: {e}"))?;
@@ -61,6 +73,7 @@ impl StreamDecoder {
             decoder,
             track_id,
             output_rate,
+            estimated_frames,
             source_rate: None,
             packet: Vec::new(),
             packet_pos: 0,
@@ -71,6 +84,10 @@ impl StreamDecoder {
             initialized: false,
             eof: false,
         })
+    }
+
+    pub(crate) fn estimated_frames(&self) -> Option<u64> {
+        self.estimated_frames
     }
 
     fn source_frame(&mut self) -> Result<Option<[f32; 2]>, String> {

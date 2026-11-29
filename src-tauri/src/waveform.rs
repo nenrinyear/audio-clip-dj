@@ -21,33 +21,41 @@ pub fn read(directory: &Path, asset: &str) -> Result<Waveform, String> {
     calculate(&path)
 }
 
-// Two passes give exact bin boundaries without retaining the entire decoded clip.
+// When header length is exact, collect all peaks in one pass. If it is missing
+// or differs from the decoded length, use the observed length on a second pass.
 fn calculate(path: &Path) -> Result<Waveform, String> {
     let mut decoder = StreamDecoder::open(path, RATE)?;
-    let mut frames = 0_u64;
-    while decoder.next_frame()?.is_some() {
-        frames = frames.checked_add(1).ok_or("音源が長すぎます")?;
-    }
-    let bins = BINS.min(usize::try_from(frames).unwrap_or(usize::MAX));
-    let mut peaks = vec![0_f32; bins];
-    let mut decoder = StreamDecoder::open(path, RATE)?;
-    let mut index = 0_u64;
-    while let Some(frame) = decoder.next_frame()? {
-        if index >= frames {
+    let estimated = decoder.estimated_frames().unwrap_or(0);
+    let (frames, peaks) = scan(&mut decoder, estimated)?;
+    let peaks = if estimated == frames {
+        peaks
+    } else {
+        let (observed, peaks) = scan(&mut StreamDecoder::open(path, RATE)?, frames)?;
+        if observed != frames {
             return Err("波形の読み取り中に音源が変更されました".into());
         }
-        let bin =
-            (((u128::from(index) + 1) * bins as u128).div_ceil(u128::from(frames)) - 1) as usize;
-        peaks[bin] = peaks[bin].max(frame[0].abs()).max(frame[1].abs()).min(1.0);
-        index += 1;
-    }
-    if index != frames {
-        return Err("波形の読み取り中に音源が変更されました".into());
-    }
+        peaks
+    };
     Ok(Waveform {
         duration_seconds: frames as f64 / f64::from(RATE),
         peaks,
     })
+}
+
+fn scan(decoder: &mut StreamDecoder, expected_frames: u64) -> Result<(u64, Vec<f32>), String> {
+    let bins = BINS.min(usize::try_from(expected_frames).unwrap_or(usize::MAX));
+    let mut peaks = vec![0_f32; bins];
+    let mut index = 0_u64;
+    while let Some(frame) = decoder.next_frame()? {
+        if index < expected_frames {
+            let bin = (((u128::from(index) + 1) * bins as u128)
+                .div_ceil(u128::from(expected_frames))
+                - 1) as usize;
+            peaks[bin] = peaks[bin].max(frame[0].abs()).max(frame[1].abs()).min(1.0);
+        }
+        index = index.checked_add(1).ok_or("音源が長すぎます")?;
+    }
+    Ok((index, peaks))
 }
 
 #[cfg(test)]
