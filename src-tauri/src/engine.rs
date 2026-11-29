@@ -676,6 +676,74 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the BlackHole 2ch virtual Core Audio output"]
+    #[cfg(target_os = "macos")]
+    fn core_audio_stop_discards_queued_playback() {
+        use super::*;
+        let id = crate::devices::outputs()
+            .unwrap()
+            .into_iter()
+            .find(|device| device.name == "BlackHole 2ch")
+            .expect("install the BlackHole 2ch virtual output")
+            .id;
+        let monitor = crate::monitor::Monitor::default();
+        let engine = Engine::default();
+        engine.open(id, 0, monitor.halt_signal()).unwrap();
+        let old = engine.generation();
+        engine.resume(old).unwrap();
+
+        let enqueue = |generation| {
+            let clip = Clip {
+                samples: Arc::from([0.05_f32; 4]),
+            };
+            let voice = Voice::new(clip, generation as usize, 0..4, 1.0, true, true, 0);
+            assert!(
+                engine
+                    .session
+                    .lock()
+                    .unwrap()
+                    .as_mut()
+                    .unwrap()
+                    .commands
+                    .push(Command::Play(voice, generation))
+                    .is_ok()
+            );
+        };
+        let wait = |audible| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                let status = engine.status().unwrap();
+                assert!(!status.failed);
+                if (status.peak > 0.0) == audible && status.voices.is_empty() != audible {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "unexpected output state"
+                );
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        enqueue(old);
+        wait(true);
+        engine.stop();
+        let current = engine.generation();
+        engine.resume(current).unwrap();
+        enqueue(old);
+        wait(false);
+        // A valid new cue must still work, even when queued after a stale one.
+        enqueue(current);
+        wait(true);
+        let status = engine.status().unwrap();
+        assert_eq!(status.voices.len(), 1);
+        assert_eq!(status.voices[0].id, current as usize);
+        engine.stop();
+        wait(false);
+        engine.close();
+    }
+
+    #[test]
     fn venue_failure_stops_venue_and_latches_monitor() {
         let failed = std::sync::atomic::AtomicBool::new(false);
         let stop = crate::mixer::StopSignal::default();
