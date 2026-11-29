@@ -424,6 +424,24 @@ function App() {
     catch (error) { setMessage(`保存できません: ${String(error)}`); }
   }
 
+  const reusableAssets = useMemo(() => {
+    const assets = new Map<string, string>();
+    for (const projectPage of project?.pages ?? []) {
+      for (const pad of projectPage.pads) {
+        if (pad && !assets.has(pad.asset)) assets.set(pad.asset, `${projectPage.name} / ${pad.name}`);
+      }
+    }
+    return assets;
+  }, [project]);
+
+  function useExistingAsset(asset: string) {
+    const label = reusableAssets.get(asset);
+    if (!label || selected === null) return;
+    changeDraft(draft
+      ? { ...draft, asset, startSeconds: 0, endSeconds: null }
+      : { name: label, asset, kind: "effect", color: "neutral", key: null, gain: 1, startSeconds: 0, endSeconds: null, looping: false, repeat: "ignore", fadeMs: 500, enabled: true });
+  }
+
   async function importPad() {
     if (selected === null || !project || !page) return;
     await run(async () => {
@@ -485,7 +503,12 @@ function App() {
     {!project ? <section className="empty"><h2>プロジェクトを開く</h2><p>公演ごとにフォルダを作成し、音源とパッドの設定を保存します。</p><button onClick={() => chooseProject(true)} disabled={busy}>新規プロジェクト</button></section> : <>
       <div className="toolbar"><div><strong>{project.name}</strong><small>{directory}</small></div><div className="tabs">{project.pages.map((p, i) => <button disabled={busy} className={i === pageIndex ? "active" : ""} key={i} onClick={() => void selectPage(i)}>{p.name}</button>)}<button disabled={busy || mode !== "prepare"} onClick={addPage}>＋ ページ</button></div></div>
       <div className={mode === "prepare" ? "workspace" : "workspace performance-workspace"}><div className="grid">{page?.pads.map((pad, i) => <button key={i} data-color={pad?.color ?? "neutral"} title={padErrors[`${pageIndex}-${i}`] || undefined} className={`pad ${selected === i ? "selected" : ""} ${pad ? "filled" : ""} ${(mode === "rehearsal" || mode === "live") && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i) ? "playing" : ""} ${padErrors[`${pageIndex}-${i}`] ? "error" : ""}`} onClick={event => { if (mode === "prepare") { void editPad(i); } else if (event.shiftKey) { void auditionPad(pageIndex, i); } else { void playPad(pageIndex, i); } }} disabled={busy || mode === "stopped" || ((mode === "rehearsal" || mode === "live") && !pad?.enabled)}><span>{(mode === "rehearsal" || mode === "live") && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i) ? `${pad?.kind === "bgm" ? "BGM" : "効果音"} / 再生中` : pad?.kind === "bgm" ? "BGM" : pad ? "効果音" : "空き"}</span><strong>{pad?.name || "音源を追加"}</strong><small>{pad?.key?.trim() || "キー未設定"}</small>{padErrors[`${pageIndex}-${i}`] && <em className="pad-error">{padErrors[`${pageIndex}-${i}`]}</em>}</button>)}</div>
-      {mode === "prepare" && <aside><h2>パッド設定</h2>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{draft && <fieldset disabled={busy} className="form">
+      {mode === "prepare" && <aside><h2>パッド設定</h2>{selected === null ? <p>パッドを選択してください。</p> : <><p>位置 {selected + 1}</p><button disabled={busy} onClick={importPad}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{reusableAssets.size > 0 && <label>プロジェクト内の音源を使う
+        <select value="" disabled={busy} onChange={event => useExistingAsset(event.target.value)}>
+          <option value="">音源を選択</option>
+          {[...reusableAssets].filter(([asset]) => asset !== draft?.asset).map(([asset, label]) => <option key={asset} value={asset}>{label}</option>)}
+        </select>
+      </label>}{draft && <fieldset disabled={busy} className="form">
         <label>名前<input value={draft.name} onChange={e => changeDraft({ ...draft, name: e.target.value })} /></label>
         <label>種別<select value={draft.kind} onChange={e => changeDraft({ ...draft, kind: e.target.value as Pad["kind"] })}><option value="effect">効果音</option><option value="bgm">BGM</option></select></label>
         <label>色<select value={draft.color ?? "neutral"} onChange={e => changeDraft({ ...draft, color: e.target.value as Pad["color"] })}><option value="neutral">標準</option><option value="blue">青</option><option value="green">緑</option><option value="amber">黄</option><option value="red">赤</option><option value="purple">紫</option></select></label>
