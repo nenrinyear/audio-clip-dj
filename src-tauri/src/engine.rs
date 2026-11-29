@@ -705,6 +705,38 @@ mod tests {
             .find(|device| device.name == "BlackHole 2ch")
             .expect("install the BlackHole 2ch virtual output")
             .id;
+        let host = cpal::default_host();
+        let input = host
+            .input_devices()
+            .unwrap()
+            .find(|device| {
+                device
+                    .description()
+                    .is_ok_and(|info| info.name() == "BlackHole 2ch")
+            })
+            .expect("the matching BlackHole input must be available");
+        let config = input.default_input_config().unwrap();
+        assert_eq!(config.sample_format(), SampleFormat::F32);
+        let captured = Arc::new(AtomicU32::new(f32::NAN.to_bits()));
+        let capture_failed = Arc::new(AtomicBool::new(false));
+        let callback_peak = captured.clone();
+        let callback_failed = capture_failed.clone();
+        let input_stream = input
+            .build_input_stream(
+                config.into(),
+                move |samples: &[f32], _| {
+                    let peak = samples
+                        .iter()
+                        .fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+                    callback_peak.store(peak.to_bits(), Ordering::Relaxed);
+                },
+                move |_| {
+                    callback_failed.store(true, Ordering::SeqCst);
+                },
+                None,
+            )
+            .unwrap();
+        input_stream.play().unwrap();
         let monitor = crate::monitor::Monitor::default();
         let engine = Engine::default();
         engine.open(id, 0, monitor.halt_signal()).unwrap();
@@ -733,7 +765,17 @@ mod tests {
             loop {
                 let status = engine.status().unwrap();
                 assert!(!status.failed);
-                if (status.peak > 0.0) == audible && status.voices.is_empty() != audible {
+                let input_peak = f32::from_bits(captured.load(Ordering::Relaxed));
+                assert!(!capture_failed.load(Ordering::SeqCst));
+                let input_matches = if audible {
+                    input_peak > 0.025
+                } else {
+                    input_peak == 0.0
+                };
+                if (status.peak > 0.0) == audible
+                    && status.voices.is_empty() != audible
+                    && input_matches
+                {
                     break;
                 }
                 assert!(
