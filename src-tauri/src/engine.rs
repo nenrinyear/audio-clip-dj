@@ -223,6 +223,21 @@ impl Engine {
                 });
             }
         };
+        let first_buffer_deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while telemetry.callback_count.load(Ordering::Acquire) == 0
+            && failed.load(Ordering::SeqCst) == 0
+            && std::time::Instant::now() < first_buffer_deadline
+        {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if failed.load(Ordering::SeqCst) != 0
+            || telemetry.callback_count.load(Ordering::Acquire) == 0
+        {
+            alive.store(false, Ordering::SeqCst);
+            // Driver teardown can also stall, so it stays on the worker.
+            drop(worker);
+            return Err("会場出力から音声バッファの開始を確認できませんでした".into());
+        }
         *session = Some(Session {
             commands: producer,
             errors: error_consumer,
@@ -738,7 +753,7 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
             });
             slot.store(value, Ordering::Relaxed);
         }
-        telemetry.callback_count.fetch_add(1, Ordering::Relaxed);
+        telemetry.callback_count.fetch_add(1, Ordering::Release);
     }
 }
 
