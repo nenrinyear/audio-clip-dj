@@ -44,14 +44,16 @@ pub fn import_asset(directory: &Path, source: &Path) -> Result<String, String> {
     let assets = directory.join("assets");
     fs::create_dir_all(&assets).map_err(|e| e.to_string())?;
     let mut input = fs::File::open(source).map_err(|e| e.to_string())?;
-    let mut output = NamedTempFile::new_in(&assets).map_err(|e| e.to_string())?;
+    let mut output = tempfile::Builder::new()
+        .suffix(&format!(".{extension}"))
+        .tempfile_in(&assets)
+        .map_err(|e| e.to_string())?;
     if io::copy(&mut input, &mut output).map_err(|e| e.to_string())? == 0 {
         return Err("空のファイルは取り込めません".into());
     }
-    output
-        .flush()
-        .and_then(|_| output.as_file().sync_all())
-        .map_err(|e| e.to_string())?;
+    output.flush().map_err(|e| e.to_string())?;
+    crate::stream_decode::validate(output.path())?;
+    output.as_file().sync_all().map_err(|e| e.to_string())?;
     let name = format!("{}.{}", Uuid::new_v4(), extension);
     output
         .persist_noclobber(assets.join(&name))
@@ -80,13 +82,16 @@ pub fn missing_assets(directory: &Path, project: &Project) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::project::Page;
+
+    const WAV: &[u8] = b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x00\x20\x00\x40";
+
     #[test]
     fn copied_project_can_play_imported_audio_without_original_files() {
         let source = tempfile::tempdir().unwrap();
         let original = tempfile::tempdir().unwrap();
         let destination = tempfile::tempdir().unwrap();
         let wave = source.path().join("tone.wav");
-        fs::write(&wave, b"RIFF\x28\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x04\x00\x00\x00\x00\x20\x00\x40").unwrap();
+        fs::write(&wave, WAV).unwrap();
         let asset = import_asset(original.path(), &wave).unwrap();
         let pad = serde_json::from_value(serde_json::json!({
             "name": "Cue", "asset": asset, "kind": "effect", "key": "q",
@@ -147,14 +152,12 @@ mod tests {
         save(dir.path(), &project).unwrap();
         assert_eq!(load(dir.path()).unwrap().name, "公演");
         let source = dir.path().join("source.wav");
-        fs::write(&source, b"test").unwrap();
+        fs::write(&source, WAV).unwrap();
         let name = import_asset(dir.path(), &source).unwrap();
-        assert_eq!(
-            fs::read(dir.path().join("assets").join(name)).unwrap(),
-            b"test"
-        );
-        fs::write(&source, []).unwrap();
+        assert_eq!(fs::read(dir.path().join("assets").join(name)).unwrap(), WAV);
+        fs::write(&source, &WAV[..WAV.len() - 2]).unwrap();
         assert!(import_asset(dir.path(), &source).is_err());
+        assert_eq!(fs::read_dir(dir.path().join("assets")).unwrap().count(), 1);
         assert_eq!(load(dir.path()).unwrap().name, "公演");
     }
 }

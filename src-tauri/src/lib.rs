@@ -99,26 +99,17 @@ async fn import_audio(
 ) -> Result<String, String> {
     let lock = lock.0.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        import_audio_file(Path::new(&directory), Path::new(&source), &lock)
+        let path = Path::new(&directory);
+        {
+            let _guard = lock.lock().map_err(|error| error.to_string())?;
+            if !path.join("project.json").is_file() {
+                return Err("プロジェクトが見つかりません".into());
+            }
+        }
+        storage::import_asset(path, Path::new(&source))
     })
     .await
     .map_err(|error| format!("音源の取り込みを完了できません: {error}"))?
-}
-
-fn import_audio_file(path: &Path, source: &Path, lock: &Mutex<()>) -> Result<String, String> {
-    let asset = {
-        let _guard = lock.lock().map_err(|error| error.to_string())?;
-        if !path.join("project.json").is_file() {
-            return Err("プロジェクトが見つかりません".into());
-        }
-        storage::import_asset(path, source)?
-    };
-    let copied = path.join("assets").join(&asset);
-    if let Err(error) = stream_decode::validate(&copied) {
-        let _ = std::fs::remove_file(copied);
-        return Err(error);
-    }
-    Ok(asset)
 }
 
 #[tauri::command]
