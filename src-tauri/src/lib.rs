@@ -402,6 +402,13 @@ pub fn run() {
             });
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                stop_all(window.state(), window.state(), window.state());
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             create_project,
             open_project,
