@@ -8,7 +8,7 @@ use symphonia::core::{
     codecs::{Decoder, DecoderOptions},
     errors::Error,
     formats::{FormatOptions, FormatReader},
-    io::MediaSourceStream,
+    io::{MediaSource, MediaSourceStream, ReadOnlySource},
     meta::MetadataOptions,
     probe::Hint,
 };
@@ -19,7 +19,7 @@ pub struct StreamDecoder {
     track_id: u32,
     output_rate: u32,
     estimated_source_frames: Option<u64>,
-    expected_wav_frames: Option<u64>,
+    expected_frames: Option<u64>,
     decoded_frames: u64,
     source_rate: Option<u32>,
     conversion_buffer: Option<SampleBuffer<f32>>,
@@ -39,9 +39,19 @@ impl StreamDecoder {
             return Err("出力サンプルレートが不正です".into());
         }
         let file = File::open(path).map_err(|e| format!("音源を開けません: {e}"))?;
-        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let extension = path.extension().and_then(|extension| extension.to_str());
+        let mp3 = extension.is_some_and(|extension| extension.eq_ignore_ascii_case("mp3"));
+        let wav = extension.is_some_and(|extension| extension.eq_ignore_ascii_case("wav"));
+        // Sequential MP3 decoding prevents Symphonia from estimating a frame
+        // count from bitrate. An available count then comes from the file header.
+        let source: Box<dyn MediaSource> = if mp3 {
+            Box::new(ReadOnlySource::new(file))
+        } else {
+            Box::new(file)
+        };
+        let stream = MediaSourceStream::new(source, Default::default());
         let mut hint = Hint::new();
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        if let Some(ext) = extension {
             hint.with_extension(ext);
         }
         let format = symphonia::default::get_probe()
@@ -58,11 +68,11 @@ impl StreamDecoder {
             .ok_or("音声トラックが見つかりません")?;
         let track_id = track.id;
         let estimated_source_frames = track.codec_params.n_frames;
-        let expected_wav_frames = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .filter(|extension| extension.eq_ignore_ascii_case("wav"))
-            .and(track.codec_params.n_frames);
+        let expected_frames = if mp3 || wav {
+            estimated_source_frames
+        } else {
+            None
+        };
         let decoder = symphonia::default::get_codecs()
             .make(&track.codec_params, &DecoderOptions::default())
             .map_err(|e| format!("音声デコーダーを開けません: {e}"))?;
@@ -72,7 +82,7 @@ impl StreamDecoder {
             track_id,
             output_rate,
             estimated_source_frames,
-            expected_wav_frames,
+            expected_frames,
             decoded_frames: 0,
             source_rate: None,
             conversion_buffer: None,
@@ -154,10 +164,10 @@ impl StreamDecoder {
                 Ok(packet) => packet,
                 Err(Error::IoError(error)) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
                     if self
-                        .expected_wav_frames
+                        .expected_frames
                         .is_some_and(|expected| self.decoded_frames < expected)
                     {
-                        return Err("WAVの音声データが途中で終了しています".into());
+                        return Err("音声データが途中で終了しています".into());
                     }
                     self.eof = true;
                     return Ok(None);
