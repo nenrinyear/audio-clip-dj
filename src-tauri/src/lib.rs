@@ -48,10 +48,33 @@ fn create_project(
     Ok(project)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OpenedProject {
+    project: Project,
+    missing_assets: Vec<String>,
+}
+
 #[tauri::command]
-fn open_project(directory: String, lock: tauri::State<'_, StorageLock>) -> Result<Project, String> {
-    let _guard = lock.0.lock().map_err(|e| e.to_string())?;
-    storage::load(Path::new(&directory))
+async fn open_project(
+    directory: String,
+    lock: tauri::State<'_, StorageLock>,
+) -> Result<OpenedProject, String> {
+    let lock = lock.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&directory);
+        let project = {
+            let _guard = lock.lock().map_err(|error| error.to_string())?;
+            storage::load(path)?
+        };
+        let missing_assets = storage::missing_assets(path, &project);
+        Ok(OpenedProject {
+            project,
+            missing_assets,
+        })
+    })
+    .await
+    .map_err(|error| format!("プロジェクトを開けません: {error}"))?
 }
 
 #[tauri::command]
@@ -96,12 +119,6 @@ fn import_audio_file(path: &Path, source: &Path, lock: &Mutex<()>) -> Result<Str
         return Err(error);
     }
     Ok(asset)
-}
-
-#[tauri::command]
-fn check_assets(directory: String, project: Project) -> Result<Vec<String>, String> {
-    project.validate()?;
-    Ok(storage::missing_assets(Path::new(&directory), &project))
 }
 
 #[tauri::command]
@@ -372,7 +389,6 @@ pub fn run() {
             open_project,
             save_project,
             import_audio,
-            check_assets,
             load_waveform,
             list_outputs,
             start_output_test,

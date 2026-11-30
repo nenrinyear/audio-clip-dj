@@ -60,17 +60,20 @@ pub fn import_asset(directory: &Path, source: &Path) -> Result<String, String> {
 }
 
 pub fn missing_assets(directory: &Path, project: &Project) -> Vec<String> {
-    project
-        .pages
-        .iter()
-        .flat_map(|page| {
-            page.pads
-                .iter()
-                .flatten()
-                .filter(|pad| pad.enabled && !directory.join("assets").join(&pad.asset).is_file())
-                .map(move |pad| format!("{} / {}", page.name, pad.name))
-        })
-        .collect()
+    let assets = directory.join("assets");
+    let mut availability = std::collections::HashMap::new();
+    let mut missing = Vec::new();
+    for page in &project.pages {
+        for pad in page.pads.iter().flatten().filter(|pad| pad.enabled) {
+            if !*availability
+                .entry(pad.asset.as_str())
+                .or_insert_with(|| assets.join(&pad.asset).is_file())
+            {
+                missing.push(format!("{} / {}", page.name, pad.name));
+            }
+        }
+    }
+    missing
 }
 
 #[cfg(test)]
