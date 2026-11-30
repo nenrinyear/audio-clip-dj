@@ -62,9 +62,26 @@ impl Performance {
         *pads = None;
         self.engine.close();
         let generation = self.engine.generation();
-        let project = storage::load(Path::new(directory))?;
+        let directory = Path::new(directory);
+        let project = storage::load(directory)?;
+        let missing_assets = storage::missing_assets(directory, &project);
         if cancelled() || self.engine.generation() != generation {
             return Err("音源の準備を中止しました".into());
+        }
+        if !missing_assets.is_empty() {
+            let details = missing_assets
+                .into_iter()
+                .map(|error| {
+                    let detail = format!(
+                        "{} / {}: {}",
+                        project.pages[error.page].name, error.name, error.reason
+                    );
+                    update(PreparationUpdate::Error { error });
+                    detail
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(format!("準備できない音源があります:\n{details}"));
         }
         let rate = self
             .engine
@@ -95,7 +112,7 @@ impl Performance {
                                 page.name, pad.name
                             ),
                         });
-                        let path = Path::new(directory).join("assets").join(&pad.asset);
+                        let path = directory.join("assets").join(&pad.asset);
                         match self.engine.prepare(&path, &pad, generation) {
                             Ok(index) => Some((index, pad)),
                             Err(error) => {
