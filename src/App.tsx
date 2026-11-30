@@ -247,9 +247,9 @@ function App() {
       if (stopCount.current !== initialStopCount) return;
       const expectedStopCount = initialStopCount + 1;
       reflectStop();
-      await invoke("stop_all");
+      const monitorGeneration = await invoke<number>("stop_all");
       if (stopCount.current !== expectedStopCount) return;
-      const token = await resumeAudio("resume_performance", expectedStopCount, { requireLiveReadiness: true });
+      const token = await resumeAudio("resume_performance", expectedStopCount, { monitorGeneration, requireLiveReadiness: true });
       if (token === null) return;
       if (stopCount.current !== expectedStopCount) { await invoke("stop_all"); return; }
       generation.current = token;

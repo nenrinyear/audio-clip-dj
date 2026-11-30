@@ -336,12 +336,13 @@ fn stop_all(
     state: tauri::State<'_, performance::Performance>,
     test: tauri::State<'_, output_test::OutputTest>,
     monitor: tauri::State<'_, monitor::Monitor>,
-) {
+) -> u64 {
     // Invalidate the resume command's monitor token before stopping the
     // venue generation, so an in-flight resume cannot arm that new generation.
-    monitor.halt();
+    let generation = monitor.halt();
     state.stop();
     test.stop();
+    generation
 }
 #[tauri::command]
 async fn close_performance(app: tauri::AppHandle) -> Result<(), String> {

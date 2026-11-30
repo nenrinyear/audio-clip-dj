@@ -82,12 +82,15 @@ fn cancel_if_current(generation: &AtomicU64, token: u64) {
 #[derive(Clone)]
 pub struct HaltSignal(Arc<AtomicU64>);
 impl HaltSignal {
-    pub fn halt(&self) {
-        let _ = self
+    pub fn halt(&self) -> u64 {
+        let halted = |value: u64| value.wrapping_add(2) | 1;
+        let previous = self
             .0
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
-                Some(value.wrapping_add(2) | 1)
-            });
+                Some(halted(value))
+            })
+            .expect("the halt update always supplies a new generation");
+        halted(previous)
     }
 }
 
@@ -104,8 +107,8 @@ impl Monitor {
         HaltSignal(self.generation.clone())
     }
 
-    pub fn halt(&self) {
-        self.halt_signal().halt();
+    pub fn halt(&self) -> u64 {
+        self.halt_signal().halt()
     }
 
     pub fn resume(&self, expected: u64) -> Result<(), String> {
