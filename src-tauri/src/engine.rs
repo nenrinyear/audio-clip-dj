@@ -145,7 +145,18 @@ impl Engine {
                             thread_telemetry,
                             first_channel,
                         );
-                        if tx.send(Ok(stream.rate)).is_ok() {
+                        let ready = match stream.render_next(&mut render) {
+                            Ok(true) => Ok(stream.rate),
+                            Ok(false) => Err(
+                                "WASAPI 排他の最初の出力バッファを待機中にタイムアウトしました"
+                                    .into(),
+                            ),
+                            Err(error) => Err(format!(
+                                "WASAPI 排他の最初の出力バッファを書き込めません: {error}"
+                            )),
+                        };
+                        let started = ready.is_ok();
+                        if tx.send(ready).is_ok() && started {
                             while thread_alive.load(Ordering::SeqCst) {
                                 let reason = match stream.render_next(&mut render) {
                                     Ok(true) => continue,
