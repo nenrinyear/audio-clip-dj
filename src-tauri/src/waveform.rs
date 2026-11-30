@@ -1,14 +1,31 @@
 use crate::{project::valid_asset_name, stream_decode::StreamDecoder};
-use std::{path::Path, sync::Mutex};
+use std::{
+    collections::VecDeque,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::SystemTime,
+};
 
-static WAVEFORM_DECODE: Mutex<()> = Mutex::new(());
 const BINS: usize = 400;
+const CACHE_SIZE: usize = 32;
+static WAVEFORMS: Mutex<VecDeque<CachedWaveform>> = Mutex::new(VecDeque::new());
 
-#[derive(serde::Serialize)]
+#[derive(Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Waveform {
     duration_seconds: f64,
     peaks: Vec<f32>,
+}
+
+struct CachedWaveform {
+    path: PathBuf,
+    stamp: (u64, SystemTime),
+    waveform: Waveform,
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
+    let metadata = path.metadata().ok()?;
+    Some((metadata.len(), metadata.modified().ok()?))
 }
 
 pub fn read(
@@ -19,12 +36,33 @@ pub fn read(
     if !valid_asset_name(asset) {
         return Err("音源名が不正です".into());
     }
-    let _guard = WAVEFORM_DECODE.lock().map_err(|e| e.to_string())?;
+    let mut cache = WAVEFORMS.lock().map_err(|e| e.to_string())?;
     if cancelled() {
         return Err("波形の読み取りを中止しました".into());
     }
     let path = directory.join("assets").join(asset);
-    calculate(&path, cancelled)
+    let stamp = file_stamp(&path);
+    if let Some(index) = cache.iter().position(|entry| entry.path == path) {
+        let entry = cache.remove(index).expect("the entry index is valid");
+        if stamp == Some(entry.stamp) {
+            let waveform = entry.waveform.clone();
+            cache.push_front(entry);
+            return Ok(waveform);
+        }
+    }
+
+    let waveform = calculate(&path, cancelled)?;
+    if let Some(stamp) = stamp.filter(|stamp| file_stamp(&path) == Some(*stamp)) {
+        if cache.len() >= CACHE_SIZE {
+            cache.pop_back();
+        }
+        cache.push_front(CachedWaveform {
+            path,
+            stamp,
+            waveform: waveform.clone(),
+        });
+    }
+    Ok(waveform)
 }
 
 // When header length is exact, collect all peaks in one pass. If it is missing
