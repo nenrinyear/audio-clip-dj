@@ -49,6 +49,17 @@ Node.js、Rust、Tauri 2の各OS向け依存関係を用意し、`pnpm install` 
 
 Windowsでは標準ビルドにASIOを含めます。CPALのASIOビルドにはLLVM/ClangとSteinberg ASIO SDKが必要です。SDKの配置、`CPAL_ASIO_DIR`、`LIBCLANG_PATH` の設定については [CPALのASIOビルド手順](https://github.com/RustAudio/cpal#compiling-for-asio) を参照してください。ASIO対応ドライバーは利用するPCに別途必要です。SDKを含む配布物を作る前に、適用するSDKのライセンスと配布条件を確認してください。ASIOを省いた開発ビルドは `pnpm tauri dev -- -- --no-default-features` で起動できます（テストも同様に `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib`）。
 
+## GitHub Releases への公開
+
+`src-tauri/tauri.conf.json` の `version` と一致する `vMAJOR.MINOR.PATCH` タグを、公開したいコミットに付けて GitHub に push します。例えばバージョン `0.1.0` の場合は次のとおりです。
+
+```sh
+git tag -s v0.1.0 -m "Release v0.1.0"
+git push origin v0.1.0
+```
+
+GitHub Actions は macOS のユニバーサル DMG（Apple Silicon・Intel）と Windows x64 の NSIS インストーラー（`-setup.exe`）を作成します。両方のビルドが成功すると、タグに対応する GitHub Release に公開します。Windows の配布版は WASAPI 構成で、ASIO を使う場合は上記の開発手順でビルドしてください。macOS はアドホック署名でビルドします。macOS の公証、Windows のコード署名、自動更新用の署名とメタデータは別途設定が必要です。
+
 ## ライセンス
 
 本ソフトウェアは [MIT ライセンス](LICENSE) の下で提供されています。
