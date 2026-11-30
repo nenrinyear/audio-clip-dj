@@ -2,7 +2,6 @@ use crate::{project::valid_asset_name, stream_decode::StreamDecoder};
 use std::{path::Path, sync::Mutex};
 
 static WAVEFORM_DECODE: Mutex<()> = Mutex::new(());
-const RATE: u32 = 48_000;
 const BINS: usize = 400;
 
 #[derive(serde::Serialize)]
@@ -31,20 +30,23 @@ pub fn read(
 // When header length is exact, collect all peaks in one pass. If it is missing
 // or differs from the decoded length, use the observed length on a second pass.
 fn calculate(path: &Path, cancelled: impl Fn() -> bool) -> Result<Waveform, String> {
-    let mut decoder = StreamDecoder::open(path, RATE)?;
-    let estimated = decoder.estimated_frames().unwrap_or(0);
+    // Inspect source samples directly so resampling cannot hide transient peaks.
+    let mut decoder = StreamDecoder::open(path, 48_000)?;
+    let estimated = decoder.estimated_source_frames().unwrap_or(0);
     let (frames, peaks) = scan(&mut decoder, estimated, &cancelled)?;
+    let rate = decoder.source_rate().ok_or("音声データがありません")?;
     let peaks = if estimated == frames {
         peaks
     } else {
-        let (observed, peaks) = scan(&mut StreamDecoder::open(path, RATE)?, frames, &cancelled)?;
-        if observed != frames {
+        let mut decoder = StreamDecoder::open(path, 48_000)?;
+        let (observed, peaks) = scan(&mut decoder, frames, &cancelled)?;
+        if observed != frames || decoder.source_rate() != Some(rate) {
             return Err("波形の読み取り中に音源が変更されました".into());
         }
         peaks
     };
     Ok(Waveform {
-        duration_seconds: frames as f64 / f64::from(RATE),
+        duration_seconds: frames as f64 / f64::from(rate),
         peaks,
     })
 }
@@ -57,7 +59,7 @@ fn scan(
     let bins = BINS.min(usize::try_from(expected_frames).unwrap_or(usize::MAX));
     let mut peaks = vec![0_f32; bins];
     let mut index = 0_u64;
-    while let Some(frame) = decoder.next_frame()? {
+    while let Some(frame) = decoder.source_frame()? {
         if index % 1024 == 0 && cancelled() {
             return Err("波形の読み取りを中止しました".into());
         }
@@ -79,6 +81,7 @@ mod tests {
     fn streaming_waveform_preserves_peaks_and_duration() {
         use std::io::Write;
         let mut file = tempfile::Builder::new().suffix(".wav").tempfile().unwrap();
+        let rate = 96_000_u32;
         let samples = [0_i16, -16384, 8192, 0];
         let size = (samples.len() * 2) as u32;
         file.write_all(b"RIFF").unwrap();
@@ -87,8 +90,8 @@ mod tests {
         file.write_all(&16_u32.to_le_bytes()).unwrap();
         file.write_all(&1_u16.to_le_bytes()).unwrap();
         file.write_all(&2_u16.to_le_bytes()).unwrap();
-        file.write_all(&RATE.to_le_bytes()).unwrap();
-        file.write_all(&(RATE * 4).to_le_bytes()).unwrap();
+        file.write_all(&rate.to_le_bytes()).unwrap();
+        file.write_all(&(rate * 4).to_le_bytes()).unwrap();
         file.write_all(&4_u16.to_le_bytes()).unwrap();
         file.write_all(&16_u16.to_le_bytes()).unwrap();
         file.write_all(b"data").unwrap();
@@ -99,7 +102,7 @@ mod tests {
         file.flush().unwrap();
         let result = calculate(file.path(), || false).unwrap();
         assert_eq!(result.peaks, vec![0.5, 0.25]);
-        assert_eq!(result.duration_seconds, 2.0 / f64::from(RATE));
+        assert_eq!(result.duration_seconds, 2.0 / f64::from(rate));
     }
     #[test]
     fn asset_name_cannot_escape_the_project() {

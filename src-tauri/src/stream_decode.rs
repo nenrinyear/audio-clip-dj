@@ -18,7 +18,7 @@ pub struct StreamDecoder {
     decoder: Box<dyn Decoder>,
     track_id: u32,
     output_rate: u32,
-    estimated_frames: Option<u64>,
+    estimated_source_frames: Option<u64>,
     expected_wav_frames: Option<u64>,
     decoded_frames: u64,
     source_rate: Option<u32>,
@@ -57,17 +57,7 @@ impl StreamDecoder {
             .default_track()
             .ok_or("音声トラックが見つかりません")?;
         let track_id = track.id;
-        let estimated_frames = track
-            .codec_params
-            .n_frames
-            .zip(track.codec_params.sample_rate)
-            .filter(|&(_, rate)| rate != 0)
-            .and_then(|(frames, rate)| {
-                u64::try_from(
-                    (u128::from(frames) * u128::from(output_rate)).div_ceil(u128::from(rate)),
-                )
-                .ok()
-            });
+        let estimated_source_frames = track.codec_params.n_frames;
         let expected_wav_frames = path
             .extension()
             .and_then(|extension| extension.to_str())
@@ -81,7 +71,7 @@ impl StreamDecoder {
             decoder,
             track_id,
             output_rate,
-            estimated_frames,
+            estimated_source_frames,
             expected_wav_frames,
             decoded_frames: 0,
             source_rate: None,
@@ -97,8 +87,8 @@ impl StreamDecoder {
         })
     }
 
-    pub(crate) fn estimated_frames(&self) -> Option<u64> {
-        self.estimated_frames
+    pub(crate) fn estimated_source_frames(&self) -> Option<u64> {
+        self.estimated_source_frames
     }
 
     pub(crate) fn source_rate(&self) -> Option<u32> {
