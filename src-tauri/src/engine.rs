@@ -95,10 +95,17 @@ struct Session {
     validated_bgm_frames: std::collections::HashMap<PathBuf, u64>,
     telemetry: Arc<Telemetry>,
 }
+impl Session {
+    fn request_close(&self) {
+        if self.alive.swap(false, Ordering::SeqCst) {
+            self.stop.stop();
+        }
+    }
+}
+
 impl Drop for Session {
     fn drop(&mut self) {
-        self.stop.stop();
-        self.alive.store(false, Ordering::SeqCst);
+        self.request_close();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -107,7 +114,7 @@ impl Drop for Session {
 #[derive(Default)]
 pub struct Engine {
     session: Mutex<Option<Session>>,
-    retiring_startup: Mutex<Option<JoinHandle<()>>>,
+    retiring_output: Mutex<Option<JoinHandle<()>>>,
     stop: StopSignal,
 }
 impl Engine {
@@ -120,16 +127,18 @@ impl Engine {
     ) -> Result<u32, String> {
         let mut session = self.session.lock().map_err(|e| e.to_string())?;
         let mut retiring = self
-            .retiring_startup
+            .retiring_output
             .lock()
             .map_err(|error| error.to_string())?;
-        if startup_is_retiring(&retiring) {
-            return Err("中止した会場出力の解放を待っています。再試行してください".into());
+        if output_is_retiring(&retiring) {
+            return Err("前の会場出力の解放を待っています。再試行してください".into());
         }
         if let Some(worker) = retiring.take() {
             let _ = worker.join();
         }
-        *session = None;
+        if session.is_some() {
+            return Err("既に会場出力が開いています".into());
+        }
         let (producer, consumer) = RingBuffer::new(QUEUE);
         let (error_producer, error_consumer) = RingBuffer::new(QUEUE);
         let stop = self.stop.clone();
@@ -298,11 +307,11 @@ impl Engine {
     pub fn routing(&self) -> Result<Option<(String, usize)>, String> {
         let guard = self.session.lock().map_err(|e| e.to_string())?;
         let retiring = self
-            .retiring_startup
+            .retiring_output
             .lock()
             .map_err(|error| error.to_string())?;
-        if startup_is_retiring(&retiring) {
-            return Err("中止した会場出力の解放を待っています。再試行してください".into());
+        if output_is_retiring(&retiring) {
+            return Err("前の会場出力の解放を待っています。再試行してください".into());
         }
         Ok(guard
             .as_ref()
@@ -581,13 +590,18 @@ impl Engine {
             .unwrap_or(true)
     }
     pub fn close(&self) {
-        if let Ok(mut guard) = self.session.lock() {
-            *guard = None;
+        if let Ok(mut guard) = self.session.lock()
+            && let Ok(mut retiring) = self.retiring_output.lock()
+            && let Some(session) = guard.take()
+        {
+            session.request_close();
+            // Keep clip storage alive until the driver can no longer invoke the renderer.
+            *retiring = Some(thread::spawn(move || drop(session)));
         }
     }
 }
 
-fn startup_is_retiring(worker: &Option<JoinHandle<()>>) -> bool {
+fn output_is_retiring(worker: &Option<JoinHandle<()>>) -> bool {
     worker.as_ref().is_some_and(|worker| !worker.is_finished())
 }
 
