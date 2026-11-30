@@ -818,6 +818,7 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
             f32::from_bits(telemetry.bgm_gain.load(Ordering::Relaxed)),
             f32::from_bits(telemetry.effect_gain.load(Ordering::Relaxed)),
         );
+        let buffer_generation = stop.generation();
         let mut peak = 0.0_f32;
         let mut buffer = [0.0f32; 512];
         for chunk in output.chunks_mut(channels * 256) {
@@ -827,9 +828,6 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
             mixer.render(stereo);
             for &id in mixer.stream_errors() {
                 let _ = errors.push((id, 3, generation));
-            }
-            if failed.load(Ordering::SeqCst) != 0 {
-                stereo.fill(0.0);
             }
             for sample in stereo.iter() {
                 peak = peak.max(sample.abs());
@@ -844,6 +842,12 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
                     ));
                 }
             }
+        }
+        // Nothing in this buffer has been handed back to the driver yet.
+        if failed.load(Ordering::SeqCst) != 0 || stop.generation() != buffer_generation {
+            output.fill(T::from_sample(0.0));
+            peak = 0.0;
+            mixer.render(&mut []);
         }
         telemetry
             .callback_frames
