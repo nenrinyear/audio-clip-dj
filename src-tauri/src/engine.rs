@@ -278,11 +278,6 @@ impl Engine {
         let prepared = if matches!(pad.kind, PadKind::Bgm) {
             let prefix = session.rate as usize;
             let queue = prefix * 3;
-            // Each queue entry carries an epoch and a stereo frame (16 bytes).
-            let reserved = prefix * 2 + queue * 4;
-            if reserved > remaining {
-                return Err("音源を準備するためのメモリ上限に達しました".into());
-            }
             let total = if let Some(&frames) = session.validated_bgm_frames.get(path) {
                 frames
             } else {
@@ -294,14 +289,27 @@ impl Engine {
                 session.validated_bgm_frames.insert(path.to_owned(), frames);
                 frames
             };
+            let range = start as u64..end.map(|value| value as u64).unwrap_or(total);
+            if range.start >= range.end || range.end > total {
+                return Err("再生範囲が音源の長さを超えています".into());
+            }
+            let length = range.end - range.start;
+            let prefix_len = length.min(prefix as u64) as usize;
+            // A fully buffered range uses one unused ring slot and no worker.
+            let queue_len = if length <= prefix as u64 { 1 } else { queue };
+            // Each queue entry carries an epoch and a stereo frame (16 bytes).
+            let reserved = prefix_len * 2 + queue_len * 4;
+            if reserved > remaining {
+                return Err("音源を準備するためのメモリ上限に達しました".into());
+            }
             let (owner, reader) = prefetch::prepare_validated(
                 path,
                 session.rate,
-                start as u64..end.map(|value| value as u64).unwrap_or(total),
+                range,
                 total,
                 pad.looping,
                 prefix,
-                queue,
+                queue_len,
                 || {
                     session.stop.generation() != generation
                         || session.failed.load(Ordering::SeqCst) != 0

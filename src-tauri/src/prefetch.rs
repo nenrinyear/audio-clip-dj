@@ -30,7 +30,7 @@ pub struct StreamReader {
     position: u64,
     length: u64,
     looping: bool,
-    loop_in_prefix: bool,
+    fully_buffered: bool,
     failed: Arc<AtomicU8>,
 }
 impl StreamReader {
@@ -49,6 +49,9 @@ impl StreamReader {
             return;
         }
         self.position = 0;
+        if self.fully_buffered {
+            return;
+        }
         self.pending = None;
         self.epoch = self.epoch.wrapping_add(1);
         self.requested_epoch.store(self.epoch, Ordering::Release);
@@ -76,10 +79,13 @@ impl StreamReader {
         if !self.looping && self.position >= self.length {
             return ReadResult::End;
         }
+        if self.fully_buffered {
+            let frame = self.prefix[(self.position % self.length) as usize];
+            self.position += 1;
+            return ReadResult::Frame(frame);
+        }
         self.discard_stale();
-        let frame = if self.loop_in_prefix {
-            Some(self.prefix[(self.position % self.length) as usize])
-        } else if self.position < self.prefix.len() as u64 {
+        let frame = if self.position < self.prefix.len() as u64 {
             Some(self.prefix[self.position as usize])
         } else {
             self.pending.take()
@@ -184,23 +190,44 @@ pub(crate) fn prepare_validated(
         }
         prefix.push(decoder.next_frame()?.ok_or("音源が途中で終了しました")?);
     }
-    let loop_in_prefix = looping && prefix_len as u64 == length;
-    let (producer, consumer) = RingBuffer::new(queue_frames);
+    let fully_buffered = prefix_len as u64 == length;
+    let (producer, consumer) = RingBuffer::new(if fully_buffered { 1 } else { queue_frames });
     let requested_epoch = Arc::new(AtomicU64::new(1));
     let worker_epoch = requested_epoch.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicU8::new(0));
+    let reader = StreamReader {
+        prefix: prefix.into(),
+        consumer,
+        requested_epoch,
+        epoch: 1,
+        pending: None,
+        position: 0,
+        length,
+        looping,
+        fully_buffered,
+        failed: failed.clone(),
+    };
+    let mut owner = StreamOwner {
+        failed,
+        stop,
+        worker: None,
+    };
+    if fully_buffered {
+        return Ok((owner, reader));
+    }
+
     let (tx, rx) = mpsc::sync_channel(1);
     let path = path.to_owned();
-    let thread_stop = stop.clone();
-    let thread_failed = failed.clone();
+    let thread_stop = owner.stop.clone();
+    let thread_failed = owner.failed.clone();
     let worker = thread::spawn(move || {
         let mut state = Worker {
             path,
             rate,
             start,
             end,
-            looping: looping && !loop_in_prefix,
+            looping,
             decoder,
             cursor: start + prefix_len as u64,
             prefix_len: prefix_len as u64,
@@ -236,11 +263,7 @@ pub(crate) fn prepare_validated(
             thread::sleep(Duration::from_millis(2));
         }
     });
-    let mut owner = StreamOwner {
-        failed: failed.clone(),
-        stop,
-        worker: Some(worker),
-    };
+    owner.worker = Some(worker);
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     let ready = loop {
         let error = if cancelled() {
@@ -264,24 +287,7 @@ pub(crate) fn prepare_validated(
             }
         }
     };
-    match ready {
-        Ok(()) => Ok((
-            owner,
-            StreamReader {
-                prefix: prefix.into(),
-                consumer,
-                requested_epoch,
-                epoch: 1,
-                pending: None,
-                position: 0,
-                length,
-                looping,
-                loop_in_prefix,
-                failed,
-            },
-        )),
-        Err(error) => Err(error),
-    }
+    ready.map(|()| (owner, reader))
 }
 
 struct Worker {
