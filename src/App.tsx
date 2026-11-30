@@ -257,8 +257,9 @@ function App() {
       try {
         const status = await invoke<PlaybackStatus>("performance_status");
         if (!isCurrent() || stops !== stopCount.current) return;
-        setPlayback(status);
-        if (status.errors.length) {
+        const armed = generation.current !== null;
+        setPlayback(armed ? status : { ...status, peak: 0, playing: [] });
+        if (armed && status.errors.length) {
           setPadErrors(current => {
             const next = { ...current };
             for (const error of status.errors) next[`${error.page}-${error.pad}`] = error.reason;
