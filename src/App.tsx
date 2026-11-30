@@ -108,10 +108,10 @@ function App() {
     return task;
   }
   useEffect(() => {
-    if (saveState !== "pending") return;
+    if (busy || saveState !== "pending") return;
     const timer = window.setTimeout(() => { void flushDraft().catch(error => setMessage(`自動保存できません: ${String(error)}`)); }, 600);
     return () => window.clearTimeout(timer);
-  }, [draft, saveState]);
+  }, [busy, draft, saveState]);
 
   function reflectStop(reason = "操作者による全停止") {
     auditionEpoch.current += 1;
@@ -594,15 +594,23 @@ function App() {
   async function savePad(remove = false) {
     if (!projectRef.current || selected === null) return;
     await run(async () => {
-      await flushDraft();
-      if (remove && projectRef.current) {
-        const next = structuredClone(projectRef.current);
-        next.pages[pageIndex].pads[selected] = null;
-        await persist(next);
-        clearPreparationError(pageIndex, selected);
-        selectDraft(null);
+      if (!remove) {
+        await flushDraft();
+        setMessage("保存しました");
+        return;
       }
-      setMessage("保存しました");
+
+      // Finish any write already issued. Removing the pad does not require
+      // committing the current draft, which may contain invalid settings.
+      await saveTask.current?.catch(() => {});
+      const current = projectRef.current;
+      if (!current) return;
+      const next = structuredClone(current);
+      next.pages[pageIndex].pads[selected] = null;
+      await persist(next);
+      clearPreparationError(pageIndex, selected);
+      selectDraft(null);
+      setMessage("パッドを消去しました");
     });
   }
 
