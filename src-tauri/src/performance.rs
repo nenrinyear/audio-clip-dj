@@ -21,6 +21,13 @@ pub struct PadError {
 }
 
 #[derive(serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PreparationUpdate {
+    Progress { message: String },
+    Error { error: PadError },
+}
+
+#[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PerformanceStatus {
     failed: bool,
@@ -51,7 +58,7 @@ impl Performance {
         first_channel: usize,
         monitor_stop: crate::monitor::HaltSignal,
         cancelled: impl Fn() -> bool,
-        progress: impl Fn(usize, usize, &str, &str),
+        update: impl Fn(PreparationUpdate),
     ) -> Result<u32, String> {
         let mut pads = self.pads.lock().map_err(|e| e.to_string())?;
         if cancelled() {
@@ -78,21 +85,34 @@ impl Performance {
         let mut current = 0;
         let mut prepared = Vec::new();
         let mut errors = Vec::new();
-        'preparation: for page in project.pages {
+        'preparation: for (page_index, page) in project.pages.into_iter().enumerate() {
             let mut row = Vec::new();
-            for pad in page.pads {
+            for (pad_index, pad) in page.pads.into_iter().enumerate() {
                 if cancelled() || self.engine.generation() != generation || self.engine.failed() {
                     break 'preparation;
                 }
                 let item = match pad {
                     Some(pad) if pad.enabled => {
                         current += 1;
-                        progress(current, total, &page.name, &pad.name);
+                        update(PreparationUpdate::Progress {
+                            message: format!(
+                                "音源を準備しています（{current}/{total}）\n{} / {}",
+                                page.name, pad.name
+                            ),
+                        });
                         let path = Path::new(directory).join("assets").join(&pad.asset);
                         match self.engine.prepare(&path, &pad, generation) {
                             Ok(index) => Some((index, pad)),
                             Err(error) => {
                                 errors.push(format!("{} / {}: {}", page.name, pad.name, error));
+                                update(PreparationUpdate::Error {
+                                    error: PadError {
+                                        page: page_index,
+                                        pad: pad_index,
+                                        name: pad.name,
+                                        reason: error,
+                                    },
+                                });
                                 None
                             }
                         }
