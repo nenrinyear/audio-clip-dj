@@ -219,6 +219,16 @@ impl StreamDecoder {
         }
     }
 
+    /// Consume the remaining decoded samples of the next source packet.
+    pub(crate) fn source_packet(&mut self) -> Result<Option<&[[f32; 2]]>, String> {
+        if self.source_frame()?.is_none() {
+            return Ok(None);
+        }
+        let start = self.packet_pos - 1;
+        self.packet_pos = self.packet.len();
+        Ok(Some(&self.packet[start..]))
+    }
+
     /// Returns one stereo frame, or `None` at end of stream.
     pub fn next_frame(&mut self) -> Result<Option<[f32; 2]>, String> {
         if !self.initialized {
@@ -273,15 +283,12 @@ pub(crate) fn validated_output_frames(
         if cancelled() {
             return Err("音源の準備を中止しました".into());
         }
-        if decoder.source_frame()?.is_none() {
+        let Some(packet) = decoder.source_packet()? else {
             break;
-        }
-        // source_frame has already validated the full packet.
-        let packet_frames = decoder.packet.len() as u64;
+        };
         frames = frames
-            .checked_add(packet_frames)
+            .checked_add(packet.len() as u64)
             .ok_or("音源が長すぎます")?;
-        decoder.packet_pos = decoder.packet.len();
     }
     let source_rate = decoder
         .source_rate

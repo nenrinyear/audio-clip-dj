@@ -59,17 +59,23 @@ fn scan(
     let bins = BINS.min(usize::try_from(expected_frames).unwrap_or(usize::MAX));
     let mut peaks = vec![0_f32; bins];
     let mut index = 0_u64;
-    while let Some(frame) = decoder.source_frame()? {
-        if index % 1024 == 0 && cancelled() {
+    loop {
+        if cancelled() {
             return Err("波形の読み取りを中止しました".into());
         }
-        if index < expected_frames {
-            let bin = (((u128::from(index) + 1) * bins as u128)
+        let Some(packet) = decoder.source_packet()? else {
+            break;
+        };
+        let usable = (packet.len() as u64).min(expected_frames.saturating_sub(index));
+        for (offset, frame) in packet[..usable as usize].iter().enumerate() {
+            let bin = (((u128::from(index) + offset as u128 + 1) * bins as u128)
                 .div_ceil(u128::from(expected_frames))
                 - 1) as usize;
             peaks[bin] = peaks[bin].max(frame[0].abs()).max(frame[1].abs()).min(1.0);
         }
-        index = index.checked_add(1).ok_or("音源が長すぎます")?;
+        index = index
+            .checked_add(packet.len() as u64)
+            .ok_or("音源が長すぎます")?;
     }
     Ok((index, peaks))
 }
