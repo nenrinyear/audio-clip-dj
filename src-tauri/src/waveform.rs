@@ -59,6 +59,10 @@ fn scan(
     let bins = BINS.min(usize::try_from(expected_frames).unwrap_or(usize::MAX));
     let mut peaks = vec![0_f32; bins];
     let mut index = 0_u64;
+    let mut bin = 0;
+    let boundary =
+        |bin: usize| ((bin as u128 + 1) * u128::from(expected_frames) / bins as u128) as u64;
+    let mut bin_end = if bins == 0 { 0 } else { boundary(bin) };
     loop {
         if cancelled() {
             return Err("波形の読み取りを中止しました".into());
@@ -67,11 +71,19 @@ fn scan(
             break;
         };
         let usable = (packet.len() as u64).min(expected_frames.saturating_sub(index));
-        for (offset, frame) in packet[..usable as usize].iter().enumerate() {
-            let bin = (((u128::from(index) + offset as u128 + 1) * bins as u128)
-                .div_ceil(u128::from(expected_frames))
-                - 1) as usize;
-            peaks[bin] = peaks[bin].max(frame[0].abs()).max(frame[1].abs()).min(1.0);
+        let mut start = 0;
+        while start < usable {
+            let end = usable.min(bin_end - index);
+            for frame in &packet[start as usize..end as usize] {
+                peaks[bin] = peaks[bin].max(frame[0].abs()).max(frame[1].abs()).min(1.0);
+            }
+            start = end;
+            if index + end == bin_end {
+                bin += 1;
+                if bin < bins {
+                    bin_end = boundary(bin);
+                }
+            }
         }
         index = index
             .checked_add(packet.len() as u64)
