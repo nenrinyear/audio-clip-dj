@@ -251,22 +251,34 @@ function App() {
       }
     });
   }
+  const padShortcuts = useMemo(() => {
+    const shortcuts = new Map<string, { page: number; pad: number }>();
+    project?.pages.forEach((page, pageIndex) => page.pads.forEach((pad, padIndex) => {
+      const key = pad?.key?.trim().toLowerCase();
+      if (pad?.enabled && key) shortcuts.set(key, { page: pageIndex, pad: padIndex });
+    }));
+    return shortcuts;
+  }, [project]);
+
   useEffect(() => {
     function handleKey(event: KeyboardEvent) {
       if (event.key === "Escape") { event.preventDefault(); if (!event.repeat) void stopAll(); return; }
       if ((mode !== "rehearsal" && mode !== "live") || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
-      const target = event.target as HTMLElement | null;
-      if (target && ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName)) return;
-      project?.pages.forEach((currentPage, p) => currentPage.pads.forEach((pad, i) => {
-        if (pad?.enabled && pad.key?.trim().toLowerCase() === event.key.toLowerCase()) {
-          event.preventDefault();
-          if (event.shiftKey) { void auditionPad(p, i); } else { void playPad(p, i); }
-        }
-      }));
+      const target = event.target;
+      if (target instanceof HTMLElement
+          && (target.isContentEditable || target.closest("textarea, select, input:not([type=range])"))) return;
+      // Keep native slider navigation available while the slider has focus.
+      if (target instanceof HTMLInputElement && target.type === "range"
+          && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"].includes(event.key)) return;
+      const cue = padShortcuts.get(event.key.toLowerCase());
+      if (!cue) return;
+      event.preventDefault();
+      if (event.shiftKey) void auditionPad(cue.page, cue.pad);
+      else void playPad(cue.page, cue.pad);
     }
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [mode, project]);
+  }, [mode, padShortcuts]);
   const performanceOpen = mode !== "prepare";
   useEffect(() => {
     if (!performanceOpen) { setPlayback(null); return; }
