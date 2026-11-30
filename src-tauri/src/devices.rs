@@ -150,12 +150,18 @@ pub fn output_config(
     if !first_channel.is_multiple_of(2) || required > u16::MAX as usize {
         return Err("ステレオのチャンネルペアを選択してください".into());
     }
-    let default = device.default_output_config().map_err(|e| e.to_string())?;
-    if usize::from(default.channels()) >= required && playable_format(default.sample_format()) {
+    let default = device.default_output_config().ok();
+    let rate = default
+        .as_ref()
+        .map_or(48_000, |config| config.sample_rate());
+    let format = default
+        .as_ref()
+        .map_or(SampleFormat::F32, |config| config.sample_format());
+    if let Some(default) = default.filter(|config| {
+        usize::from(config.channels()) >= required && playable_format(config.sample_format())
+    }) {
         return Ok(default);
     }
-    let rate = default.sample_rate();
-    let format = default.sample_format();
     device
         .supported_output_configs()
         .map_err(|e| e.to_string())?
