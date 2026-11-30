@@ -732,7 +732,13 @@ function App() {
         {draft.kind === "effect" && <label>再生中にもう一度押したとき<select value={draft.repeat ?? "ignore"} onChange={e => changeDraft({ ...draft, repeat: e.target.value as Pad["repeat"] })}><option value="ignore">再生中は無視</option><option value="restart">頭から再生し直す</option></select></label>}
         <label>キー<input value={draft.key ?? ""} maxLength={1} onChange={e => changeDraft({ ...draft, key: e.target.value || null })} /></label>
         <label>音量 {Math.round(draft.gain * 100)}%<input type="range" min="0" max="1" step="0.01" value={draft.gain} onChange={e => changeDraft({ ...draft, gain: Number(e.target.value) })} /></label>
-        <Waveform directory={directory} pad={draft} disabled={busy} onStart={startSeconds => changeDraft({ ...draft, startSeconds })} />
+        <Waveform
+          key={`${directory}:${draft.asset}`}
+          directory={directory}
+          pad={draft}
+          disabled={busy}
+          onStart={startSeconds => changeDraft({ ...draft, startSeconds })}
+        />
         <div className="audition"><button disabled={busy || preparationStopped || !monitorDeviceId || monitorConflict} onClick={() => void startAudition()}>試聴（開始位置から）</button>{monitorActive && <button disabled={busy} onClick={() => void stopMonitor()}>試聴を停止</button>}{!monitorDeviceId && <small>試聴には出力設定で試聴用機器と端子を選べます</small>}{monitorConflict && <small className="conflict">試聴用チャンネルが会場と重なっています</small>}</div>
         <label>開始位置（秒）<input type="number" min="0" step="0.1" value={draft.startSeconds} onChange={e => changeDraft({ ...draft, startSeconds: Number(e.target.value) })} /></label>
         <label>終了位置（秒、空欄は最後まで）<input type="number" min="0" step="0.1" value={draft.endSeconds ?? ""} onChange={e => changeDraft({ ...draft, endSeconds: e.target.value === "" ? null : Number(e.target.value) })} /></label>
