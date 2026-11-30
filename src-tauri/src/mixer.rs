@@ -94,7 +94,7 @@ pub struct Mixer {
     bgm_gain: f32,
     effect_gain: f32,
     armed: bool,
-    stream_error: Option<usize>,
+    stream_errors: Vec<usize>,
 }
 impl Mixer {
     pub fn new(capacity: usize, stop: StopSignal) -> Self {
@@ -107,7 +107,7 @@ impl Mixer {
             bgm_gain: 1.0,
             effect_gain: 1.0,
             armed: false,
-            stream_error: None,
+            stream_errors: Vec::with_capacity(capacity),
         }
     }
     pub fn play(&mut self, mut voice: Voice, generation: u64) -> Result<(), &'static str> {
@@ -211,10 +211,11 @@ impl Mixer {
             )
         })
     }
-    pub fn take_stream_error(&mut self) -> Option<usize> {
-        self.stream_error.take()
+    pub fn stream_errors(&self) -> &[usize] {
+        &self.stream_errors
     }
     pub fn render(&mut self, output: &mut [f32]) {
+        self.stream_errors.clear();
         output.fill(0.0);
         let generation = self.stop.generation();
         if generation != self.generation {
@@ -254,7 +255,9 @@ impl Mixer {
                         match result {
                             Some(ReadResult::Frame(frame)) => frame,
                             _ => {
-                                self.stream_error = Some(voice.id);
+                                // Each voice can fail once per render, and capacity
+                                // was reserved when the mixer was created.
+                                self.stream_errors.push(voice.id);
                                 *slot = None;
                                 continue;
                             }

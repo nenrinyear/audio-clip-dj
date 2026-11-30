@@ -815,7 +815,7 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
             let stereo = &mut buffer[..frames * 2];
             let generation = stop.generation();
             mixer.render(stereo);
-            if let Some(id) = mixer.take_stream_error() {
+            for &id in mixer.stream_errors() {
                 let _ = errors.push((id, 3, generation));
             }
             if failed.load(Ordering::SeqCst) != 0 {

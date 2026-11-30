@@ -143,7 +143,8 @@ function App() {
     } catch (error) {
       if (generation.current !== token) return;
       setPadErrors(current => ({ ...current, [key]: String(error) }));
-      setMessage(String(error));
+      const pad = projectRef.current?.pages[pageNumber]?.pads[padNumber];
+      setMessage(pad ? `「${pad.name}」を再生できません: ${String(error)}` : String(error));
     }
   }
   async function resumeAudio(
@@ -621,7 +622,7 @@ function App() {
           const playing = active && playback?.playing.some(voice => voice.page === pageIndex && voice.pad === i);
           const error = padErrors[`${pageIndex}-${i}`];
           const kind = pad?.kind === "bgm" ? "BGM" : "効果音";
-          const state = !pad?.enabled ? "無効" : playing ? "再生中" : active ? "準備完了" : mode === "stopped" ? "全停止中" : "";
+          const state = !pad?.enabled ? "無効" : playing ? "再生中" : error ? "エラー" : active ? "準備完了" : mode === "stopped" ? "全停止中" : "";
           return <button
             key={i}
             data-color={pad?.color ?? "neutral"}
