@@ -140,11 +140,21 @@ impl Mixer {
         {
             return Err("BGM transition in progress");
         }
-        let slot = self
-            .voices
-            .iter()
-            .position(Option::is_none)
-            .ok_or("voice limit reached")?;
+        let current_bgm = voice
+            .bgm
+            .then(|| {
+                self.voices
+                    .iter()
+                    .position(|slot| slot.as_ref().is_some_and(|voice| voice.bgm))
+            })
+            .flatten();
+        let replace_bgm = voice.fade_frames == 0 && current_bgm.is_some();
+        let slot = if replace_bgm {
+            current_bgm
+        } else {
+            self.voices.iter().position(Option::is_none)
+        }
+        .ok_or("voice limit reached")?;
         if let Some(stream) = &voice.stream {
             let mut reader = stream.try_lock().map_err(|_| "BGM prefetch failed")?;
             if reader.has_failed() {
@@ -152,17 +162,12 @@ impl Mixer {
             }
             reader.restart();
         }
-        if voice.bgm {
-            let has_bgm = self.voices.iter().flatten().any(|v| v.bgm);
-            if has_bgm {
-                for current in self.voices.iter_mut().flatten().filter(|v| v.bgm) {
-                    current.fade_to(0.0, voice.fade_frames);
-                }
-                if voice.fade_frames > 0 {
-                    voice.level = 0.0;
-                    voice.fade_to(1.0, voice.fade_frames);
-                }
+        if !replace_bgm && let Some(current) = current_bgm {
+            if let Some(current) = &mut self.voices[current] {
+                current.fade_to(0.0, voice.fade_frames);
             }
+            voice.level = 0.0;
+            voice.fade_to(1.0, voice.fade_frames);
         }
         self.voices[slot] = Some(voice);
         Ok(())
@@ -404,6 +409,9 @@ mod tests {
         mixer.render(&mut output);
         assert_eq!(output, [0.5, -0.5, 0.25, -0.25]);
         assert_eq!(mixer.active_voices().next().unwrap().0, 1);
+        mixer.play(voice(2, true, true, 0), generation).unwrap();
+        mixer.play(voice(3, true, true, 0), generation).unwrap();
+        assert_eq!(mixer.active_voices().next().unwrap().0, 3);
     }
     #[test]
     fn group_levels_are_independent_and_master_applies_to_both() {
