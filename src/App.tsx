@@ -146,10 +146,14 @@ function App() {
       setMessage(String(error));
     }
   }
-  async function resumeAudio(command: "resume_performance" | "resume_preparation", expectedStopCount: number, expectedMonitorGeneration?: number): Promise<number | null> {
-    const monitorGeneration = expectedMonitorGeneration ?? await invoke<number>("monitor_generation");
+  async function resumeAudio(
+    command: "resume_performance" | "resume_preparation",
+    expectedStopCount: number,
+    options: { monitorGeneration?: number; requireLiveReadiness?: boolean } = {},
+  ): Promise<number | null> {
+    const monitorGeneration = options.monitorGeneration ?? await invoke<number>("monitor_generation");
     if (stopCount.current !== expectedStopCount) return null;
-    const token = await invoke<number | null>(command, { monitorGeneration });
+    const token = await invoke<number | null>(command, { monitorGeneration, requireLiveReadiness: options.requireLiveReadiness ?? false });
     if (stopCount.current !== expectedStopCount) { await invoke("stop_all"); return null; }
     return token ?? 0;
   }
@@ -191,8 +195,9 @@ function App() {
         await invoke("set_master", { gain: master });
         await invoke("set_group_gain", { bgm: true, gain: bgmGain });
         await invoke("set_group_gain", { bgm: false, gain: effectGain });
-        if (targetMode === "live") await invoke("check_live_readiness");
-        token = await resumeAudio("resume_performance", initialStopCount, monitorGeneration);
+        token = await resumeAudio("resume_performance", initialStopCount, {
+          monitorGeneration, requireLiveReadiness: targetMode === "live",
+        });
       } catch (error) {
         await invoke("close_performance");
         throw error;
@@ -211,7 +216,7 @@ function App() {
   async function resumePerformance() {
     await run(async () => {
       const initialStopCount = stopCount.current;
-      const token = await resumeAudio("resume_performance", initialStopCount);
+      const token = await resumeAudio("resume_performance", initialStopCount, { requireLiveReadiness: previousMode.current === "live" });
       if (token === null) return;
       if (stopCount.current !== initialStopCount) { await invoke("stop_all"); return; }
       generation.current = token; setStopReason(""); setMode(previousMode.current);
@@ -226,7 +231,7 @@ function App() {
       const expectedStopCount = initialStopCount + 1;
       await stopAll();
       if (stopCount.current !== expectedStopCount) return;
-      const token = await resumeAudio("resume_performance", expectedStopCount);
+      const token = await resumeAudio("resume_performance", expectedStopCount, { requireLiveReadiness: true });
       if (token === null) return;
       if (stopCount.current !== expectedStopCount) { await invoke("stop_all"); return; }
       generation.current = token; previousMode.current = "live"; setMode("live");

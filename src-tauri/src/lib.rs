@@ -278,8 +278,12 @@ fn resume_performance(
     state: tauri::State<'_, performance::Performance>,
     monitor: tauri::State<'_, monitor::Monitor>,
     monitor_generation: u64,
+    require_live_readiness: bool,
 ) -> Result<u64, String> {
     let generation = state.generation();
+    if require_live_readiness {
+        state.check_live_readiness()?;
+    }
     monitor.resume(monitor_generation)?;
     match state.resume(generation) {
         Ok(token) => Ok(token),
