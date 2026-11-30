@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    audio_clip_bootstrap_lib::run()
+    audio_clip_dj_lib::run()
 }

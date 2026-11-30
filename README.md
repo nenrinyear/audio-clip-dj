@@ -2,6 +2,8 @@
 
 macOSとWindows向けのBGM・効果音の本番用ポン出しアプリです（Rust + Tauri 2）。再生・混合・全停止の最終判断はRust側が持ちます。
 
+設計の詳細は [SPEC.md](SPEC.md)（仕様案）、開発上の指針は [AGENTS.md](AGENTS.md) にあります。
+
 ## 主な機能
 
 - **プロジェクト**：公演ごとにフォルダで保存（`project.json` と `assets/`）。音源はプロジェクト内へコピーされ、全体を読み取れるか検査されます。編集は自動保存され、保存中に強制終了しても最後に保存が完了した状態へ戻ります。
@@ -43,6 +45,11 @@ caffeinate -i cargo test --manifest-path src-tauri/Cargo.toml --lib core_audio_s
 
 ## 開発
 
-Node.js、Rust、Tauri 2の各OS向け依存関係を用意し、`npm install` の後に `npm run tauri dev` で起動します。`npm run build` と `cargo test --manifest-path src-tauri/Cargo.toml --lib` でビルドとテストを実行します。
+Node.js、Rust、Tauri 2の各OS向け依存関係を用意し、`pnpm install` の後に `pnpm tauri dev` で起動します。`pnpm build` と `cargo test --manifest-path src-tauri/Cargo.toml --lib` でビルドとテストを実行します。リリースビルド（インストーラ等のバンドル）は `pnpm tauri build` で生成されます（`src-tauri/target/release/bundle/`）。
 
-Windowsでは標準ビルドにASIOを含めます。CPALのASIOビルドにはLLVM/ClangとSteinberg ASIO SDKが必要です。SDKの配置、`CPAL_ASIO_DIR`、`LIBCLANG_PATH` の設定については [CPALのASIOビルド手順](https://github.com/RustAudio/cpal#compiling-for-asio) を参照してください。ASIO対応ドライバーは利用するPCに別途必要です。SDKを含む配布物を作る前に、適用するSDKのライセンスと配布条件を確認してください。ASIOを省いた開発ビルドは `npm run tauri dev -- -- --no-default-features` で起動できます（テストも同様に `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib`）。
+Windowsでは標準ビルドにASIOを含めます。CPALのASIOビルドにはLLVM/ClangとSteinberg ASIO SDKが必要です。SDKの配置、`CPAL_ASIO_DIR`、`LIBCLANG_PATH` の設定については [CPALのASIOビルド手順](https://github.com/RustAudio/cpal#compiling-for-asio) を参照してください。ASIO対応ドライバーは利用するPCに別途必要です。SDKを含む配布物を作る前に、適用するSDKのライセンスと配布条件を確認してください。ASIOを省いた開発ビルドは `pnpm tauri dev -- -- --no-default-features` で起動できます（テストも同様に `cargo test --manifest-path src-tauri/Cargo.toml --no-default-features --lib`）。
+
+## ライセンス
+
+本ソフトウェアは [MIT ライセンス](LICENSE) の下で提供されています。
+

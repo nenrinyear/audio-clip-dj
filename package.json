@@ -1,7 +1,7 @@
 {
-  "name": "audio-clip-bootstrap",
-  "private": true,
+  "name": "audio-clip-dj",
   "version": "0.1.0",
+  "packageManager": "pnpm@12.23.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
