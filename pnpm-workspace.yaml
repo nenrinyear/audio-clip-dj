@@ -1,0 +1,6 @@
+# Keep the app and its plugins on the same Tauri API minor as the Rust crate.
+catalog:
+  '@tauri-apps/api': '~2.12.0'
+
+overrides:
+  '@tauri-apps/api': 'catalog:'
