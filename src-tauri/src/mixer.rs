@@ -176,8 +176,15 @@ impl Mixer {
         if !self.armed || generation != self.generation || generation != self.stop.generation() {
             return;
         }
-        for voice in self.voices.iter_mut().flatten().filter(|v| v.bgm) {
-            voice.fade_to(0.0, voice.fade_frames);
+        for slot in &mut self.voices {
+            let Some(voice) = slot.as_mut().filter(|voice| voice.bgm) else {
+                continue;
+            };
+            if voice.fade_frames == 0 {
+                *slot = None;
+            } else if voice.target != 0.0 {
+                voice.fade_to(0.0, voice.fade_frames);
+            }
         }
     }
     pub fn resume(&mut self, generation: u64) -> Result<(), &'static str> {
@@ -389,7 +396,9 @@ mod tests {
         mixer.render(&mut out);
         assert_eq!(out, [1.0, -1.0, 0.5, -0.5]);
         mixer.stop_bgm(generation);
-        mixer.render(&mut out);
+        mixer.render(&mut out[..2]);
+        mixer.stop_bgm(generation);
+        mixer.render(&mut out[2..]);
         assert_eq!(out, [1.0, -1.0, 0.375, -0.375]);
         mixer.render(&mut out);
         assert_eq!(out, [0.5, -0.5, 0.25, -0.25]);
@@ -412,6 +421,9 @@ mod tests {
         mixer.play(voice(2, true, true, 0), generation).unwrap();
         mixer.play(voice(3, true, true, 0), generation).unwrap();
         assert_eq!(mixer.active_voices().next().unwrap().0, 3);
+        mixer.stop_bgm(generation);
+        assert!(mixer.active_voices().next().is_none());
+        mixer.play(voice(3, true, true, 0), generation).unwrap();
     }
     #[test]
     fn group_levels_are_independent_and_master_applies_to_both() {
