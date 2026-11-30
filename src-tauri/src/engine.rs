@@ -107,6 +107,7 @@ impl Drop for Session {
 #[derive(Default)]
 pub struct Engine {
     session: Mutex<Option<Session>>,
+    retiring_startup: Mutex<Option<JoinHandle<()>>>,
     stop: StopSignal,
 }
 impl Engine {
@@ -118,6 +119,16 @@ impl Engine {
         cancelled: impl Fn() -> bool,
     ) -> Result<u32, String> {
         let mut session = self.session.lock().map_err(|e| e.to_string())?;
+        let mut retiring = self
+            .retiring_startup
+            .lock()
+            .map_err(|error| error.to_string())?;
+        if startup_is_retiring(&retiring) {
+            return Err("中止した会場出力の解放を待っています。再試行してください".into());
+        }
+        if let Some(worker) = retiring.take() {
+            let _ = worker.join();
+        }
         *session = None;
         let (producer, consumer) = RingBuffer::new(QUEUE);
         let (error_producer, error_consumer) = RingBuffer::new(QUEUE);
@@ -264,7 +275,7 @@ impl Engine {
             Err(error) => {
                 alive.store(false, Ordering::SeqCst);
                 // Opening or closing a stalled driver may take longer than the caller can wait.
-                drop(worker);
+                *retiring = Some(worker);
                 return Err(error);
             }
         };
@@ -286,6 +297,13 @@ impl Engine {
     }
     pub fn routing(&self) -> Result<Option<(String, usize)>, String> {
         let guard = self.session.lock().map_err(|e| e.to_string())?;
+        let retiring = self
+            .retiring_startup
+            .lock()
+            .map_err(|error| error.to_string())?;
+        if startup_is_retiring(&retiring) {
+            return Err("中止した会場出力の解放を待っています。再試行してください".into());
+        }
         Ok(guard
             .as_ref()
             .map(|session| (session.device_id.clone(), session.first_channel)))
@@ -567,6 +585,10 @@ impl Engine {
             *guard = None;
         }
     }
+}
+
+fn startup_is_retiring(worker: &Option<JoinHandle<()>>) -> bool {
+    worker.as_ref().is_some_and(|worker| !worker.is_finished())
 }
 
 // Repeated pads, discarded crossfade requests and stale commands are intentional no-ops.
