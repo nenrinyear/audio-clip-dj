@@ -61,6 +61,7 @@ function App() {
   const generation = useRef<number | null>(null);
   const stopCount = useRef(0);
   const monitorEpoch = useRef(0);
+  const liveAuditionPending = useRef(false);
   const auditionEpoch = useRef(0);
   const page = project?.pages[pageIndex];
   contextRef.current = { directory, page: pageIndex, selected };
@@ -470,7 +471,7 @@ function App() {
     }
     if (monitorConflict) { setMessage("試聴用チャンネルは会場用と重なっています。"); return; }
     const epoch = auditionEpoch.current;
-    await run(async () => {
+    const start = async () => {
       const token = await invoke<number>("monitor_generation");
       if (epoch !== auditionEpoch.current) return;
       if (fromDraft) await flushDraft();
@@ -493,7 +494,20 @@ function App() {
       setMessage(fromDraft
         ? `「${pad.name}」を開始位置から試聴しています（適用 ${rate} Hz）。`
         : `「${pad.name}」を試聴出力で再生しています（適用 ${rate} Hz）。`);
-    });
+    };
+    if (fromDraft) {
+      await run(start);
+      return;
+    }
+    if (generation.current === null || liveAuditionPending.current) return;
+    liveAuditionPending.current = true;
+    try {
+      await start();
+    } catch (error) {
+      if (epoch === auditionEpoch.current) setMessage(String(error));
+    } finally {
+      liveAuditionPending.current = false;
+    }
   }
 
   async function startAudition() {
