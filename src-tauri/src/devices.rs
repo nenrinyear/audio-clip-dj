@@ -72,39 +72,58 @@ pub fn outputs() -> Result<Vec<OutputDevice>, String> {
                     continue;
                 }
             };
-            let configurations = match device.supported_output_configs() {
-                Ok(configurations) => configurations,
+            let default = device.default_output_config().ok();
+            let mut configurations: Vec<_> = match device.supported_output_configs() {
+                Ok(configs) => configs
+                    .filter(|config| {
+                        config.channels() >= 2 && playable_format(config.sample_format())
+                    })
+                    .map(|config| OutputConfiguration {
+                        channels: config.channels(),
+                        min_sample_rate: config.min_sample_rate(),
+                        max_sample_rate: config.max_sample_rate(),
+                        sample_format: config.sample_format().to_string(),
+                    })
+                    .collect(),
                 Err(error) => {
                     errors.push(format!("{name}: {error}"));
-                    continue;
+                    Vec::new()
                 }
             };
-            let configurations = configurations
-                .filter(|config| config.channels() >= 2 && playable_format(config.sample_format()))
-                .map(|config| OutputConfiguration {
-                    channels: config.channels(),
-                    min_sample_rate: config.min_sample_rate(),
-                    max_sample_rate: config.max_sample_rate(),
-                    sample_format: config.sample_format().to_string(),
-                })
-                .collect();
-            #[cfg(windows)]
-            if host_id == cpal::HostId::Wasapi {
-                if let Ok(config) = device.default_output_config() {
-                    if config.channels() >= 2 {
-                        result.push(OutputDevice {
-                            backend: "WASAPI 排他".into(),
-                            id: format!("exclusive:{id}"),
-                            name: name.clone(),
-                            configurations: vec![OutputConfiguration {
-                                channels: 2,
-                                min_sample_rate: config.sample_rate(),
-                                max_sample_rate: config.sample_rate(),
-                                sample_format: "i16".into(),
-                            }],
-                        });
-                    }
+            if let Some(config) = default.filter(|config| config.channels() >= 2) {
+                let rate = config.sample_rate();
+                let format = config.sample_format().to_string();
+                if playable_format(config.sample_format())
+                    && !configurations.iter().any(|listed| {
+                        listed.channels == config.channels()
+                            && listed.sample_format == format
+                            && (listed.min_sample_rate..=listed.max_sample_rate).contains(&rate)
+                    })
+                {
+                    configurations.push(OutputConfiguration {
+                        channels: config.channels(),
+                        min_sample_rate: rate,
+                        max_sample_rate: rate,
+                        sample_format: format,
+                    });
                 }
+                #[cfg(windows)]
+                if host_id == cpal::HostId::Wasapi {
+                    result.push(OutputDevice {
+                        backend: "WASAPI 排他".into(),
+                        id: format!("exclusive:{id}"),
+                        name: name.clone(),
+                        configurations: vec![OutputConfiguration {
+                            channels: 2,
+                            min_sample_rate: rate,
+                            max_sample_rate: rate,
+                            sample_format: "i16".into(),
+                        }],
+                    });
+                }
+            }
+            if configurations.is_empty() {
+                continue;
             }
             result.push(OutputDevice {
                 backend: host_id.name().to_owned(),
