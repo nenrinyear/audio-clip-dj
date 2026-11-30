@@ -115,6 +115,7 @@ impl Engine {
         id: String,
         first_channel: usize,
         monitor_stop: HaltSignal,
+        cancelled: impl Fn() -> bool,
     ) -> Result<u32, String> {
         let mut session = self.session.lock().map_err(|e| e.to_string())?;
         *session = None;
@@ -222,33 +223,51 @@ impl Engine {
                 }
             }
         });
-        let rate = match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(rate)) => rate,
-            result => {
+        let startup = (|| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let rate = loop {
+                if cancelled() {
+                    return Err("音源の準備を中止しました".into());
+                }
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err("出力機器の開始がタイムアウトしました".into());
+                }
+                match rx.recv_timeout(remaining.min(Duration::from_millis(20))) {
+                    Ok(result) => break result?,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err("出力機器の起動処理が中断されました".into());
+                    }
+                }
+            };
+
+            let deadline = std::time::Instant::now() + Duration::from_secs(1);
+            loop {
+                if failed.load(Ordering::SeqCst) != 0 {
+                    return Err("会場出力から音声バッファの開始を確認できませんでした".into());
+                }
+                if cancelled() {
+                    return Err("音源の準備を中止しました".into());
+                }
+                if telemetry.callback_count.load(Ordering::Acquire) != 0 {
+                    return Ok(rate);
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("会場出力から音声バッファの開始を確認できませんでした".into());
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+        })();
+        let rate = match startup {
+            Ok(rate) => rate,
+            Err(error) => {
                 alive.store(false, Ordering::SeqCst);
-                // A stuck driver may still be starting. Do not wait indefinitely on the UI thread.
+                // Opening or closing a stalled driver may take longer than the caller can wait.
                 drop(worker);
-                return Err(match result {
-                    Ok(Err(error)) => error,
-                    _ => "出力機器の開始がタイムアウトしました".into(),
-                });
+                return Err(error);
             }
         };
-        let first_buffer_deadline = std::time::Instant::now() + Duration::from_secs(1);
-        while telemetry.callback_count.load(Ordering::Acquire) == 0
-            && failed.load(Ordering::SeqCst) == 0
-            && std::time::Instant::now() < first_buffer_deadline
-        {
-            thread::sleep(Duration::from_millis(5));
-        }
-        if failed.load(Ordering::SeqCst) != 0
-            || telemetry.callback_count.load(Ordering::Acquire) == 0
-        {
-            alive.store(false, Ordering::SeqCst);
-            // Driver teardown can also stall, so it stays on the worker.
-            drop(worker);
-            return Err("会場出力から音声バッファの開始を確認できませんでした".into());
-        }
         *session = Some(Session {
             commands: producer,
             errors: error_consumer,
@@ -816,7 +835,9 @@ mod tests {
         let monitor = crate::monitor::Monitor::default();
         let engine = super::Engine::default();
         let id = devices[0].id.clone();
-        let rate = engine.open(id.clone(), 0, monitor.halt_signal()).unwrap();
+        let rate = engine
+            .open(id.clone(), 0, monitor.halt_signal(), || false)
+            .unwrap();
         assert_eq!(engine.routing().unwrap(), Some((id, 0)));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
@@ -879,7 +900,7 @@ mod tests {
         input_stream.play().unwrap();
         let monitor = crate::monitor::Monitor::default();
         let engine = Engine::default();
-        engine.open(id, 0, monitor.halt_signal()).unwrap();
+        engine.open(id, 0, monitor.halt_signal(), || false).unwrap();
         let old = engine.generation();
         engine.resume(old).unwrap();
 
@@ -1004,7 +1025,7 @@ mod tests {
             .id;
         let monitor = crate::monitor::Monitor::default();
         let engine = Engine::default();
-        let rate = engine.open(id, 0, monitor.halt_signal()).unwrap();
+        let rate = engine.open(id, 0, monitor.halt_signal(), || false).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("loop.wav");
         let bytes = rate * 5 * 2;

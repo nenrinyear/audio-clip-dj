@@ -63,7 +63,11 @@ impl Performance {
         if cancelled() || self.engine.generation() != generation {
             return Err("音源の準備を中止しました".into());
         }
-        let rate = self.engine.open(device_id, first_channel, monitor_stop)?;
+        let rate = self
+            .engine
+            .open(device_id, first_channel, monitor_stop, || {
+                cancelled() || self.engine.generation() != generation
+            })?;
         let mut prepared = Vec::new();
         let mut errors = Vec::new();
         'preparation: for page in project.pages {
