@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Waveform } from "./Waveform";
 import type { Pad, OutputDevice, PlaybackStatus, Project } from "./types";
@@ -185,7 +185,13 @@ function App() {
       }
       setShowOutputs(false);
       setMessage("会場出力と音源を準備しています…");
-      const rate = await invoke<number>("prepare_performance", { directory, deviceId: outputId, firstChannel, monitorGeneration });
+      const progress = new Channel<string>();
+      progress.onmessage = message => {
+        if (stopCount.current === initialStopCount) setMessage(message);
+      };
+      const rate = await invoke<number>("prepare_performance", {
+        directory, deviceId: outputId, firstChannel, monitorGeneration, progress,
+      }).finally(() => { progress.onmessage = () => {}; });
       setAppliedRate(rate);
       if (stopCount.current !== initialStopCount) { await invoke("close_performance"); return; }
       let token: number | null;

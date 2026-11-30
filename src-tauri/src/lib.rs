@@ -256,6 +256,7 @@ async fn prepare_performance(
     device_id: String,
     first_channel: usize,
     monitor_generation: u64,
+    progress: tauri::ipc::Channel<String>,
     app: tauri::AppHandle,
 ) -> Result<u32, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -275,6 +276,11 @@ async fn prepare_performance(
             first_channel,
             monitor.halt_signal(),
             cancelled,
+            |current, total, page, pad| {
+                let _ = progress.send(format!(
+                    "音源を準備しています（{current}/{total}）\n{page} / {pad}"
+                ));
+            },
         )
     })
     .await

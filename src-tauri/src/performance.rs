@@ -51,6 +51,7 @@ impl Performance {
         first_channel: usize,
         monitor_stop: crate::monitor::HaltSignal,
         cancelled: impl Fn() -> bool,
+        progress: impl Fn(usize, usize, &str, &str),
     ) -> Result<u32, String> {
         let mut pads = self.pads.lock().map_err(|e| e.to_string())?;
         if cancelled() {
@@ -68,6 +69,13 @@ impl Performance {
             .open(device_id, first_channel, monitor_stop, || {
                 cancelled() || self.engine.generation() != generation
             })?;
+        let total = project
+            .pages
+            .iter()
+            .flat_map(|page| page.pads.iter().flatten())
+            .filter(|pad| pad.enabled)
+            .count();
+        let mut current = 0;
         let mut prepared = Vec::new();
         let mut errors = Vec::new();
         'preparation: for page in project.pages {
@@ -78,6 +86,8 @@ impl Performance {
                 }
                 let item = match pad {
                     Some(pad) if pad.enabled => {
+                        current += 1;
+                        progress(current, total, &page.name, &pad.name);
                         let path = Path::new(directory).join("assets").join(&pad.asset);
                         match self.engine.prepare(&path, &pad, generation) {
                             Ok(index) => Some((index, pad)),
