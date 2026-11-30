@@ -437,8 +437,13 @@ pub fn run() {
             set_master,
             set_group_gain
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+                stop_all(app.state(), app.state(), app.state());
+            }
+        });
 }
 
 #[cfg(windows)]
