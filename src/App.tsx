@@ -167,6 +167,7 @@ function App() {
       setMessage("会場出力の復帰には、出力設定でテスト音の確認が必要です。");
       return;
     }
+    const targetMode = recoveryPending ? previousMode.current : "rehearsal";
     await run(async () => {
       const initialStopCount = stopCount.current;
       const monitorGeneration = await invoke<number>("monitor_generation");
@@ -185,16 +186,26 @@ function App() {
       const rate = await invoke<number>("prepare_performance", { directory, deviceId: outputId, firstChannel });
       setAppliedRate(rate);
       if (stopCount.current !== initialStopCount) { await invoke("close_performance"); return; }
-      await invoke("set_master", { gain: master });
-      await invoke("set_group_gain", { bgm: true, gain: bgmGain });
-      await invoke("set_group_gain", { bgm: false, gain: effectGain });
-      const token = await resumeAudio("resume_performance", initialStopCount, monitorGeneration).catch(async error => {
+      let token: number | null;
+      try {
+        await invoke("set_master", { gain: master });
+        await invoke("set_group_gain", { bgm: true, gain: bgmGain });
+        await invoke("set_group_gain", { bgm: false, gain: effectGain });
+        if (targetMode === "live") await invoke("check_live_readiness");
+        token = await resumeAudio("resume_performance", initialStopCount, monitorGeneration);
+      } catch (error) {
         await invoke("close_performance");
         throw error;
-      });
+      }
       if (token === null) { await invoke("close_performance"); return; }
       if (stopCount.current !== initialStopCount) { await invoke("stop_all"); await invoke("close_performance"); return; }
-      generation.current = token; previousMode.current = "rehearsal"; setRecoveryPending(false); setMessage(""); setMode("rehearsal");
+      generation.current = token;
+      previousMode.current = targetMode;
+      setPreparationStopped(false);
+      setRecoveryPending(false);
+      setStopReason("");
+      setMessage("");
+      setMode(targetMode);
     });
   }
   async function resumePerformance() {
@@ -459,6 +470,7 @@ function App() {
         "open_project", { directory: folder },
       );
       projectRef.current = next; setDirectory(folder); setProject(next); setPageIndex(0); setSelected(null); selectDraft(null);
+      if (folder !== directory) setRecoveryPending(false);
       if (missingAssets.length) setMessage(`音源が見つかりません\n${missingAssets.join("\n")}`);
     });
   }
@@ -535,6 +547,7 @@ function App() {
       if (kind === "project") {
         const next = await invoke<Project>("create_project", { directory: folder, name: value.trim() });
         projectRef.current = next; setDirectory(folder); setProject(next); setPageIndex(0); setSelected(null); selectDraft(null);
+        if (folder !== directory) setRecoveryPending(false);
       } else {
         await flushDraft();
         const next = structuredClone(projectRef.current!);
@@ -553,7 +566,7 @@ function App() {
   return <main>
     <div className={mode === "prepare" ? undefined : "performance-header"}>
     <header><div><h1>Audio Clip DJ</h1><span className="status">{mode === "prepare" ? (preparationStopped ? `全停止中：${stopReason}` : "準備モード") : mode === "rehearsal" ? "リハーサル" : mode === "live" ? "本番中" : `全停止中：${stopReason}`}</span></div><div className="actions"><button className="emergency" onClick={stopAll}>全停止 Esc</button>{mode === "prepare" && preparationStopped && <button disabled={busy} onClick={resumePreparation}>操作を再開</button>}<button disabled={busy || mode !== "prepare"} onClick={refreshOutputs}>出力機器</button><button disabled={busy || mode !== "prepare"} onClick={() => chooseProject(true)}>新規作成</button><button disabled={busy || mode !== "prepare"} onClick={() => chooseProject(false)}>開く</button></div></header>
-      {project && <div className="transport">{mode === "prepare" ? <button disabled={busy || preparationStopped} className="primary" onClick={startPerformance}>リハーサルを開始</button> : <><button disabled={busy || mode !== "stopped" || recoveryPending} onClick={resumePerformance}>操作を再開</button><button disabled={busy || mode !== "rehearsal"} onClick={enterLive}>本番開始</button><button disabled={busy} onClick={leavePerformance}>準備画面に戻る</button></>}<span>出力先 {output?.backend ? `${output.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : output.backend} / ` : ""}{outputs.find(device => device.id === outputId)?.name || (outputId ? "選択済み" : "未選択")}{outputId ? ` / 出力 ${firstChannel + 1}–${firstChannel + 2}` : ""}{appliedRate !== null ? ` / ${appliedRate} Hz` : ""}{mode !== "prepare" && playback?.callbackFrames != null ? ` / バッファ ${playback.callbackFrames} フレーム（実測）` : ""}</span>{mode !== "prepare" && <><label className="master">マスター {Math.round(master * 100)}%<input type="range" min="0" max="1" step="0.01" value={master} onChange={e => { const value = Number(e.target.value); setMaster(value); void invoke("set_master", { gain: value }).catch(error => setMessage(String(error))); }} /></label><label className="master">BGM {Math.round(bgmGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={bgmGain} onChange={e => { const value = Number(e.target.value); setBgmGain(value); void invoke("set_group_gain", { bgm: true, gain: value }).catch(error => setMessage(String(error))); }} /></label><label className="master">効果音 {Math.round(effectGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={effectGain} onChange={e => { const value = Number(e.target.value); setEffectGain(value); void invoke("set_group_gain", { bgm: false, gain: value }).catch(error => setMessage(String(error))); }} /></label><meter min="0" max="1" value={playback?.peak ?? 0} aria-label="出力レベル" /></>}</div>}
+      {project && <div className="transport">{mode === "prepare" ? <button disabled={busy || (preparationStopped && !recoveryPending)} className="primary" onClick={startPerformance}>{recoveryPending ? (previousMode.current === "live" ? "本番に復帰" : "リハーサルに復帰") : "リハーサルを開始"}</button> : <><button disabled={busy || mode !== "stopped" || recoveryPending} onClick={resumePerformance}>操作を再開</button><button disabled={busy || mode !== "rehearsal"} onClick={enterLive}>本番開始</button><button disabled={busy} onClick={leavePerformance}>準備画面に戻る</button></>}<span>出力先 {output?.backend ? `${output.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : output.backend} / ` : ""}{outputs.find(device => device.id === outputId)?.name || (outputId ? "選択済み" : "未選択")}{outputId ? ` / 出力 ${firstChannel + 1}–${firstChannel + 2}` : ""}{appliedRate !== null ? ` / ${appliedRate} Hz` : ""}{mode !== "prepare" && playback?.callbackFrames != null ? ` / バッファ ${playback.callbackFrames} フレーム（実測）` : ""}</span>{mode !== "prepare" && <><label className="master">マスター {Math.round(master * 100)}%<input type="range" min="0" max="1" step="0.01" value={master} onChange={e => { const value = Number(e.target.value); setMaster(value); void invoke("set_master", { gain: value }).catch(error => setMessage(String(error))); }} /></label><label className="master">BGM {Math.round(bgmGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={bgmGain} onChange={e => { const value = Number(e.target.value); setBgmGain(value); void invoke("set_group_gain", { bgm: true, gain: value }).catch(error => setMessage(String(error))); }} /></label><label className="master">効果音 {Math.round(effectGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={effectGain} onChange={e => { const value = Number(e.target.value); setEffectGain(value); void invoke("set_group_gain", { bgm: false, gain: value }).catch(error => setMessage(String(error))); }} /></label><meter min="0" max="1" value={playback?.peak ?? 0} aria-label="出力レベル" /></>}</div>}
       {performanceOpen && message && <div className="message" role="status">{message}</div>}
     </div>
     <div className="notice">再生・試聴・全停止は実装済みです。遅延・機器の切断・復帰を含む実機での受け入れ検証は完了していません。</div>
