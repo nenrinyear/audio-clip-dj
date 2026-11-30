@@ -220,6 +220,16 @@ fn open_stream(
             received.clone(),
             rendered.clone(),
         )?,
+        SampleFormat::I24 => build::<cpal::I24>(
+            &device,
+            config,
+            signal,
+            active,
+            first_channel,
+            token,
+            received.clone(),
+            rendered.clone(),
+        )?,
         SampleFormat::I32 => build::<i32>(
             &device,
             config,

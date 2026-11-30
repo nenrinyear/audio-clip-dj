@@ -696,6 +696,17 @@ fn open_stream(
             telemetry,
             first_channel,
         )?,
+        SampleFormat::I24 => build::<cpal::I24>(
+            &device,
+            config,
+            commands,
+            errors,
+            stop,
+            monitor_stop,
+            failed,
+            telemetry,
+            first_channel,
+        )?,
         SampleFormat::I32 => build::<i32>(
             &device,
             config,

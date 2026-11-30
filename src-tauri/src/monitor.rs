@@ -314,6 +314,7 @@ fn open_monitor(
         SampleFormat::F32 => build::<f32>(&device, config, source, state)?,
         SampleFormat::F64 => build::<f64>(&device, config, source, state)?,
         SampleFormat::I16 => build::<i16>(&device, config, source, state)?,
+        SampleFormat::I24 => build::<cpal::I24>(&device, config, source, state)?,
         SampleFormat::I32 => build::<i32>(&device, config, source, state)?,
         SampleFormat::U16 => build::<u16>(&device, config, source, state)?,
         other => return Err(format!("このサンプル形式には対応していません: {other}")),

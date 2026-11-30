@@ -163,6 +163,7 @@ fn playable_format(format: SampleFormat) -> bool {
         SampleFormat::F32
             | SampleFormat::F64
             | SampleFormat::I16
+            | SampleFormat::I24
             | SampleFormat::I32
             | SampleFormat::U16
     )
