@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,14 +99,17 @@ impl Project {
         if self.output_roles[0] == self.output_roles[1] {
             return Err("会場出力と試聴出力の用途が必要です".into());
         }
-        let mut keys = HashSet::new();
+        let mut keys = HashMap::new();
         for page in &self.pages {
             if page.name.trim().is_empty() || page.pads.len() != 16 {
                 return Err("Each page needs a name and 16 pad positions".into());
             }
             for pad in page.pads.iter().flatten() {
                 if pad.name.trim().is_empty() || !valid_asset_name(&pad.asset) {
-                    return Err("Invalid pad name or asset reference".into());
+                    return Err(format!(
+                        "{} / {}: パッド名または音源の参照が不正です",
+                        page.name, pad.name
+                    ));
                 }
                 if !pad.gain.is_finite()
                     || !(0.0..=1.0).contains(&pad.gain)
@@ -116,14 +119,25 @@ impl Project {
                         .end_seconds
                         .is_some_and(|end| !end.is_finite() || end <= pad.start_seconds)
                 {
-                    return Err(format!("Invalid playback settings for {}", pad.name));
+                    return Err(format!(
+                        "{} / {}: 再生範囲または音量の設定が不正です",
+                        page.name, pad.name
+                    ));
                 }
                 if let Some(key) = &pad.key {
                     let key = key.trim().to_lowercase();
-                    if key.is_empty() || key == "escape" || !keys.insert(key) {
+                    if key.is_empty() || key == "escape" {
                         return Err(format!(
-                            "{} / {}: 使用できないキー、または重複したキーです",
+                            "{} / {}: 使用できないキーです",
                             page.name, pad.name
+                        ));
+                    }
+                    if let Some((other_page, other_pad)) =
+                        keys.insert(key.clone(), (&page.name, &pad.name))
+                    {
+                        return Err(format!(
+                            "{} / {}: キー「{}」は {} / {} にも割り当てられています",
+                            page.name, pad.name, key, other_page, other_pad
                         ));
                     }
                 }
