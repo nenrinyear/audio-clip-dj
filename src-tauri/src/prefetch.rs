@@ -196,8 +196,9 @@ pub(crate) fn prepare_validated(
     let worker_epoch = requested_epoch.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicU8::new(0));
+    let prefix: Arc<[[f32; 2]]> = prefix.into();
     let reader = StreamReader {
-        prefix: prefix.into(),
+        prefix: prefix.clone(),
         consumer,
         requested_epoch,
         epoch: 1,
@@ -230,7 +231,8 @@ pub(crate) fn prepare_validated(
             looping,
             decoder,
             cursor: start + prefix_len as u64,
-            prefix_len: prefix_len as u64,
+            needs_reopen: false,
+            prefix,
             epoch: 1,
             requested_epoch: worker_epoch,
             producer,
@@ -298,7 +300,8 @@ struct Worker {
     looping: bool,
     decoder: StreamDecoder,
     cursor: u64,
-    prefix_len: u64,
+    needs_reopen: bool,
+    prefix: Arc<[[f32; 2]]>,
     epoch: u64,
     requested_epoch: Arc<AtomicU64>,
     producer: Producer<(u64, [f32; 2])>,
@@ -306,29 +309,45 @@ struct Worker {
 }
 impl Worker {
     fn reset(&mut self, epoch: u64) -> Result<(), String> {
-        self.decoder = StreamDecoder::open(&self.path, self.rate)?;
-        skip(&mut self.decoder, self.start + self.prefix_len, || {
-            self.stop.load(Ordering::Acquire)
-        })?;
-        self.cursor = self.start + self.prefix_len;
+        self.reopen_after_prefix()?;
+        self.cursor = self.start + self.prefix.len() as u64;
         self.epoch = epoch;
+        self.needs_reopen = false;
         Ok(())
     }
+
+    fn reopen_after_prefix(&mut self) -> Result<(), String> {
+        self.decoder = StreamDecoder::open(&self.path, self.rate)?;
+        skip(
+            &mut self.decoder,
+            self.start + self.prefix.len() as u64,
+            || self.stop.load(Ordering::Acquire),
+        )
+    }
+
     fn produce_one(&mut self) -> Result<(), String> {
         if self.cursor >= self.end {
             if !self.looping {
                 return Ok(());
             }
-            self.decoder = StreamDecoder::open(&self.path, self.rate)?;
-            skip(&mut self.decoder, self.start, || {
-                self.stop.load(Ordering::Acquire)
-            })?;
             self.cursor = self.start;
+            self.needs_reopen = true;
         }
-        let frame = self
-            .decoder
-            .next_frame()?
-            .ok_or("音源が途中で終了しました")?;
+
+        let position = self.cursor - self.start;
+        let frame = if position < self.prefix.len() as u64 {
+            self.prefix[position as usize]
+        } else {
+            // The old decoder is at the end of the previous loop. Queue the
+            // cached start of the next loop before waiting for a fresh decoder.
+            if position == self.prefix.len() as u64 && self.needs_reopen {
+                self.reopen_after_prefix()?;
+                self.needs_reopen = false;
+            }
+            self.decoder
+                .next_frame()?
+                .ok_or("音源が途中で終了しました")?
+        };
         self.producer
             .push((self.epoch, frame))
             .map_err(|_| "先読みバッファが満杯です")?;
