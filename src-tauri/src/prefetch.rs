@@ -145,6 +145,22 @@ pub fn prepare(
 }
 
 /// Prepare a pad range in a file already validated at this output rate.
+pub(crate) fn queue_capacity(
+    length: u64,
+    prefix_frames: usize,
+    queue_frames: usize,
+    looping: bool,
+) -> usize {
+    let suffix = length.saturating_sub(prefix_frames as u64);
+    if suffix == 0 {
+        1
+    } else if looping {
+        queue_frames
+    } else {
+        suffix.min(queue_frames as u64) as usize
+    }
+}
+
 pub(crate) fn prepare_validated(
     path: &Path,
     rate: u32,
@@ -174,7 +190,8 @@ pub(crate) fn prepare_validated(
         prefix.push(decoder.next_frame()?.ok_or("音源が途中で終了しました")?);
     }
     let fully_buffered = prefix_len as u64 == length;
-    let (producer, consumer) = RingBuffer::new(if fully_buffered { 1 } else { queue_frames });
+    let (producer, consumer) =
+        RingBuffer::new(queue_capacity(length, prefix_frames, queue_frames, looping));
     let requested_epoch = Arc::new(AtomicU64::new(1));
     let worker_epoch = requested_epoch.clone();
     let stop = Arc::new(AtomicBool::new(false));

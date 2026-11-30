@@ -352,8 +352,7 @@ impl Engine {
             }
             let length = range.end - range.start;
             let prefix_len = length.min(prefix as u64) as usize;
-            // A fully buffered range uses one unused ring slot and no worker.
-            let queue_len = if length <= prefix as u64 { 1 } else { queue };
+            let queue_len = prefetch::queue_capacity(length, prefix, queue, pad.looping);
             // Each queue entry carries an epoch and a stereo frame (16 bytes).
             let reserved = prefix_len * 2 + queue_len * 4;
             if reserved > remaining {
@@ -366,7 +365,7 @@ impl Engine {
                 total,
                 pad.looping,
                 prefix,
-                queue_len,
+                queue,
                 || {
                     session.stop.generation() != generation
                         || session.failed.load(Ordering::SeqCst) != 0
