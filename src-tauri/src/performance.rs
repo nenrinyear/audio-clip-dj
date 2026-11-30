@@ -50,19 +50,26 @@ impl Performance {
         device_id: String,
         first_channel: usize,
         monitor_stop: crate::monitor::HaltSignal,
+        cancelled: impl Fn() -> bool,
     ) -> Result<u32, String> {
         let mut pads = self.pads.lock().map_err(|e| e.to_string())?;
+        if cancelled() {
+            return Err("音源の準備を中止しました".into());
+        }
         *pads = None;
         self.engine.close();
-        let project = storage::load(Path::new(directory))?;
         let generation = self.engine.generation();
+        let project = storage::load(Path::new(directory))?;
+        if cancelled() || self.engine.generation() != generation {
+            return Err("音源の準備を中止しました".into());
+        }
         let rate = self.engine.open(device_id, first_channel, monitor_stop)?;
         let mut prepared = Vec::new();
         let mut errors = Vec::new();
         'preparation: for page in project.pages {
             let mut row = Vec::new();
             for pad in page.pads {
-                if self.engine.generation() != generation || self.engine.failed() {
+                if cancelled() || self.engine.generation() != generation || self.engine.failed() {
                     break 'preparation;
                 }
                 let item = match pad {
@@ -84,11 +91,11 @@ impl Performance {
                 name: page.name,
                 pads: row,
             });
-            if self.engine.generation() != generation || self.engine.failed() {
+            if cancelled() || self.engine.generation() != generation || self.engine.failed() {
                 break;
             }
         }
-        if self.engine.generation() != generation || self.engine.failed() {
+        if cancelled() || self.engine.generation() != generation || self.engine.failed() {
             self.engine.close();
             return Err("準備中に停止または出力異常が発生しました".into());
         }

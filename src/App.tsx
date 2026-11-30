@@ -186,7 +186,7 @@ function App() {
       }
       setShowOutputs(false);
       setMessage("会場出力と音源を準備しています…");
-      const rate = await invoke<number>("prepare_performance", { directory, deviceId: outputId, firstChannel });
+      const rate = await invoke<number>("prepare_performance", { directory, deviceId: outputId, firstChannel, monitorGeneration });
       setAppliedRate(rate);
       if (stopCount.current !== initialStopCount) { await invoke("close_performance"); return; }
       let token: number | null;

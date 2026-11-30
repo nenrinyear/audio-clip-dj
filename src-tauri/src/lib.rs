@@ -255,6 +255,7 @@ async fn prepare_performance(
     directory: String,
     device_id: String,
     first_channel: usize,
+    monitor_generation: u64,
     app: tauri::AppHandle,
 ) -> Result<u32, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -263,8 +264,18 @@ async fn prepare_performance(
         let test = app.state::<output_test::OutputTest>();
         let monitor = app.state::<monitor::Monitor>();
         let state = app.state::<performance::Performance>();
+        let cancelled = || monitor.generation() != monitor_generation;
+        if cancelled() {
+            return Err("音源の準備を中止しました".into());
+        }
         test.stop_and_wait()?;
-        state.prepare(&directory, device_id, first_channel, monitor.halt_signal())
+        state.prepare(
+            &directory,
+            device_id,
+            first_channel,
+            monitor.halt_signal(),
+            cancelled,
+        )
     })
     .await
     .map_err(|error| format!("再生の準備を完了できません: {error}"))?
