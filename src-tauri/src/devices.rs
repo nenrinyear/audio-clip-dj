@@ -1,4 +1,7 @@
-use cpal::traits::{DeviceTrait, HostTrait};
+use cpal::{
+    SampleFormat,
+    traits::{DeviceTrait, HostTrait},
+};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -77,6 +80,7 @@ pub fn outputs() -> Result<Vec<OutputDevice>, String> {
                 }
             };
             let configurations = configurations
+                .filter(|config| config.channels() >= 2 && playable_format(config.sample_format()))
                 .map(|config| OutputConfiguration {
                     channels: config.channels(),
                     min_sample_rate: config.min_sample_rate(),
@@ -128,7 +132,7 @@ pub fn output_config(
         return Err("ステレオのチャンネルペアを選択してください".into());
     }
     let default = device.default_output_config().map_err(|e| e.to_string())?;
-    if usize::from(default.channels()) >= required {
+    if usize::from(default.channels()) >= required && playable_format(default.sample_format()) {
         return Ok(default);
     }
     let rate = default.sample_rate();
@@ -137,13 +141,31 @@ pub fn output_config(
         .supported_output_configs()
         .map_err(|e| e.to_string())?
         .filter(|config| {
-            usize::from(config.channels()) >= required
-                && config.sample_format() == format
-                && config.contains_rate(rate)
+            usize::from(config.channels()) >= required && playable_format(config.sample_format())
         })
-        .min_by_key(|config| config.channels())
-        .and_then(|config| config.try_with_sample_rate(rate))
+        .min_by_key(|config| {
+            (
+                !config.contains_rate(rate),
+                config.sample_format() != format,
+                config.channels(),
+            )
+        })
+        .and_then(|config| {
+            let rate = rate.clamp(config.min_sample_rate(), config.max_sample_rate());
+            config.try_with_sample_rate(rate)
+        })
         .ok_or_else(|| "指定したチャンネルペアはこの出力形式で使えません".into())
+}
+
+fn playable_format(format: SampleFormat) -> bool {
+    matches!(
+        format,
+        SampleFormat::F32
+            | SampleFormat::F64
+            | SampleFormat::I16
+            | SampleFormat::I32
+            | SampleFormat::U16
+    )
 }
 
 pub fn routed_sample(index: usize, first_channel: usize, left: f32, right: f32) -> f32 {
