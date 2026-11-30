@@ -1,4 +1,8 @@
-use crate::{engine::Engine, project::Pad, storage};
+use crate::{
+    engine::Engine,
+    project::{Pad, PadError},
+    storage,
+};
 use std::{path::Path, sync::Mutex};
 
 #[derive(serde::Serialize)]
@@ -11,15 +15,6 @@ pub struct PlayingPad {
     looping: bool,
     bgm: bool,
 }
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PadError {
-    page: usize,
-    pad: usize,
-    name: String,
-    reason: String,
-}
-
 #[derive(serde::Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PreparationUpdate {

@@ -1,6 +1,15 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PadError {
+    pub page: usize,
+    pub pad: usize,
+    pub name: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Project {

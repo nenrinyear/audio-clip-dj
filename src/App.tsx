@@ -519,13 +519,13 @@ function App() {
       const folder = await open({ directory: true, multiple: false, title: create ? "新規プロジェクトの保存先" : "プロジェクトを開く" });
       if (!folder) return;
       if (create) { setNameDialog({ kind: "project", folder, value: "新しい公演" }); return; }
-      const { project: next, missingAssets } = await invoke<{ project: Project; missingAssets: string[] }>(
+      const { project: next, missingAssets } = await invoke<{ project: Project; missingAssets: PlaybackStatus["errors"] }>(
         "open_project", { directory: folder },
       );
-      setPreparationErrors([]);
+      setPreparationErrors(missingAssets);
       projectRef.current = next; setDirectory(folder); setProject(next); setPageIndex(0); setSelected(null); selectDraft(null);
       if (folder !== directory) setRecoveryPending(false);
-      if (missingAssets.length) setMessage(`音源が見つかりません\n${missingAssets.join("\n")}`);
+      if (missingAssets.length) setMessage("見つからない音源があります。該当するパッドを開いて確認してください。");
     });
   }
 

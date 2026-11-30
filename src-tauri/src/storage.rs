@@ -1,4 +1,4 @@
-use crate::project::Project;
+use crate::project::{PadError, Project};
 use std::{
     fs,
     io::{self, Write},
@@ -61,17 +61,25 @@ pub fn import_asset(directory: &Path, source: &Path) -> Result<String, String> {
     Ok(name)
 }
 
-pub fn missing_assets(directory: &Path, project: &Project) -> Vec<String> {
+pub fn missing_assets(directory: &Path, project: &Project) -> Vec<PadError> {
     let assets = directory.join("assets");
     let mut availability = std::collections::HashMap::new();
     let mut missing = Vec::new();
-    for page in &project.pages {
-        for pad in page.pads.iter().flatten().filter(|pad| pad.enabled) {
+    for (page_index, page) in project.pages.iter().enumerate() {
+        for (pad_index, pad) in page.pads.iter().enumerate() {
+            let Some(pad) = pad.as_ref().filter(|pad| pad.enabled) else {
+                continue;
+            };
             if !*availability
                 .entry(pad.asset.as_str())
                 .or_insert_with(|| assets.join(&pad.asset).is_file())
             {
-                missing.push(format!("{} / {}", page.name, pad.name));
+                missing.push(PadError {
+                    page: page_index,
+                    pad: pad_index,
+                    name: pad.name.clone(),
+                    reason: "音源ファイルが見つかりません".into(),
+                });
             }
         }
     }

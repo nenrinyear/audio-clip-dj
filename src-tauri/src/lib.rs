@@ -52,7 +52,7 @@ fn create_project(
 #[serde(rename_all = "camelCase")]
 struct OpenedProject {
     project: Project,
-    missing_assets: Vec<String>,
+    missing_assets: Vec<project::PadError>,
 }
 
 #[tauri::command]
