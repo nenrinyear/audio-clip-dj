@@ -325,8 +325,10 @@ fn stop_all(
     test.stop();
 }
 #[tauri::command]
-fn close_performance(state: tauri::State<'_, performance::Performance>) {
-    state.close();
+async fn close_performance(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<performance::Performance>().close())
+        .await
+        .map_err(|error| format!("会場出力を閉じられません: {error}"))
 }
 #[tauri::command]
 fn performance_status(
