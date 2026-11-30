@@ -23,7 +23,7 @@ function App() {
   const [message, setMessage] = useState("");
   const [preparationErrors, setPreparationErrors] = useState<PlaybackStatus["errors"]>([]);
   const [stopReason, setStopReason] = useState("");
-  const [nameDialog, setNameDialog] = useState<{ kind: "project" | "page"; folder: string; value: string } | null>(null);
+  const [nameDialog, setNameDialog] = useState<({ kind: "project"; folder: string } | { kind: "page" } | { kind: "renamePage"; page: number }) & { value: string } | null>(null);
   const [outputs, setOutputs] = useState<OutputDevice[]>([]);
   const [outputId, setOutputId] = useState(() => localStorage.getItem("outputDeviceId") || "");
   const [showOutputs, setShowOutputs] = useState(false);
@@ -616,24 +616,34 @@ function App() {
 
   async function submitName() {
     if (!nameDialog?.value.trim()) return;
-    const { kind, folder, value } = nameDialog;
+    const dialog = nameDialog;
+    const name = dialog.value.trim();
     await run(async () => {
-      if (kind === "project") {
-        const next = await invoke<Project>("create_project", { directory: folder, name: value.trim() });
+      if (dialog.kind === "project") {
+        const folder = dialog.folder;
+        const next = await invoke<Project>("create_project", { directory: folder, name });
         setPreparationErrors([]);
         projectRef.current = next; setDirectory(folder); setProject(next); setPageIndex(0); setSelected(null); selectDraft(null);
         if (folder !== directory) setRecoveryPending(false);
       } else {
         await flushDraft();
         const next = structuredClone(projectRef.current!);
-        next.pages.push({ name: value.trim(), pads: Array(16).fill(null) });
-        await persist(next); setPageIndex(next.pages.length - 1); setSelected(null); selectDraft(null);
+        if (dialog.kind === "renamePage") {
+          next.pages[dialog.page].name = name;
+          await persist(next);
+        } else {
+          next.pages.push({ name, pads: Array(16).fill(null) });
+          await persist(next);
+          setPageIndex(next.pages.length - 1);
+          setSelected(null);
+          selectDraft(null);
+        }
       }
       setNameDialog(null);
     });
   }
   async function addPage() {
-    try { await flushDraft(); setNameDialog({ kind: "page", folder: directory, value: "新しいページ" }); }
+    try { await flushDraft(); setNameDialog({ kind: "page", value: "新しいページ" }); }
     catch (error) { setMessage(`保存できません: ${String(error)}`); }
   }
 
@@ -660,7 +670,7 @@ function App() {
         {devicesForBackend.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}
       </select>
     </label>{output && <label>会場用チャンネル<select value={firstChannel} disabled={busy} onChange={e => { const value = Number(e.target.value); endOutputTest(); setAppliedRate(null); setOutputConfirmed(false); setTestPlayed(false); setFirstChannel(value); localStorage.setItem(`outputChannel:${outputId}`, String(value)); }}>{!Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).includes(firstChannel) && <option value={firstChannel}>保存したチャンネルが見つかりません</option>}{Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>出力 {channel + 1}–{channel + 2}</option>)}</select></label>}{outputs.filter(device => device.id === outputId).map(device => <p key={device.id}>対応形式 {device.configurations.map(config => `${config.channels}ch ${config.minSampleRate}–${config.maxSampleRate} Hz ${config.sampleFormat}`).join(" / ") || "取得できません"}</p>)}<button disabled={busy || !output || firstChannel < 0 || firstChannel % 2 !== 0 || firstChannel + 2 > channelCount} {...testButton(false)}>{output ? `${output.name} の出力 ${firstChannel + 1}–${firstChannel + 2} を押してテスト` : "押して会場出力をテスト"}</button> <label className="check"><input type="checkbox" disabled={!testPlayed} checked={outputConfirmed} onChange={event => setOutputConfirmed(event.target.checked)} />選択した会場用出力でテスト音を確認した</label> <button disabled={busy} onClick={refreshOutputs}>再検出</button> <div className="monitor-settings"><h3>試聴出力</h3><p>会場と重ならない端子で音源を試聴できます。試聴の機器が切れても会場出力は継続します。</p><label>試聴用機器<select value={monitorDeviceId} onChange={e => { setMonitorDeviceId(e.target.value); localStorage.setItem("monitorDeviceId", e.target.value); setMonitorFirstChannel(Number(localStorage.getItem(`monitorChannel:${e.target.value}`) || "0")); setMonitorAppliedRate(null); setMonitorStatus(null); }}><option value="">未選択</option>{outputs.filter(device => !device.id.startsWith("exclusive:")).map(device => <option key={device.id} value={device.id}>{device.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : device.backend} / {device.name}</option>)}</select></label>{monitorOutput && <label>試聴用チャンネル<select value={monitorFirstChannel} onChange={e => { setMonitorFirstChannel(Number(e.target.value)); localStorage.setItem(`monitorChannel:${monitorDeviceId}`, String(e.target.value)); setMonitorAppliedRate(null); }}><option value="">選択してください</option>{Array.from({ length: Math.floor(monitorChannelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>{outputId.replace(/^exclusive:/, "") === monitorDeviceId && channel === firstChannel ? `出力 ${channel + 1}–${channel + 2}（会場使用中）` : `出力 ${channel + 1}–${channel + 2}`}</option>)}</select></label>}{monitorConflict && <p className="conflict" role="alert">試聴用チャンネルは会場用チャンネルと重なっています。別の端子を選択してください。</p>}{!monitorConflict && monitorFirstChannel % 2 !== 0 && <p className="conflict" role="alert">ステレオのチャンネルペアを選択してください。</p>}<label className="master">試聴音量 {Math.round(monitorGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={monitorGain} onChange={e => { const value = Number(e.target.value); setMonitorGain(value); localStorage.setItem("monitorGain", String(value)); }} /></label>{monitorAppliedRate !== null && <small>試聴の適用サンプルレート {monitorAppliedRate} Hz</small>}{monitorStatus?.failed && <small className="conflict">試聴出力に異常があります（会場出力は継続中）</small>}<button disabled={busy || !monitorDeviceId || monitorConflict} {...testButton(true)}>押して試聴出力をテスト</button>{monitorActive && <button disabled={busy} onClick={() => void stopMonitor()}>試聴を停止</button>}<button onClick={() => { endOutputTest(); setShowOutputs(false); }}>閉じる</button></div></section>}
-    {nameDialog && <div className="modal-backdrop"><form className="modal" onSubmit={event => { event.preventDefault(); void submitName(); }}><h2>{nameDialog.kind === "project" ? "プロジェクト名" : "ページ名"}</h2><label>名前<input autoFocus value={nameDialog.value} onChange={event => setNameDialog({ ...nameDialog, value: event.target.value })} /></label><div className="actions"><button type="submit" className="primary" disabled={busy || !nameDialog.value.trim()}>作成</button><button type="button" disabled={busy} onClick={() => setNameDialog(null)}>キャンセル</button></div></form></div>}
+    {nameDialog && <div className="modal-backdrop"><form className="modal" onSubmit={event => { event.preventDefault(); void submitName(); }}><h2>{nameDialog.kind === "project" ? "プロジェクト名" : "ページ名"}</h2><label>名前<input autoFocus value={nameDialog.value} onChange={event => setNameDialog({ ...nameDialog, value: event.target.value })} /></label><div className="actions"><button type="submit" className="primary" disabled={busy || !nameDialog.value.trim()}>{nameDialog.kind === "renamePage" ? "保存" : "作成"}</button><button type="button" disabled={busy} onClick={() => setNameDialog(null)}>キャンセル</button></div></form></div>}
     {!performanceOpen && message && <div className="message" role="status">{message}</div>}
     {!performanceOpen && preparationErrors.length > 0 && <section aria-labelledby="preparation-errors">
       <h2 id="preparation-errors">音源の準備エラー</h2>
@@ -671,7 +681,9 @@ function App() {
       </li>)}</ul>
     </section>}
     {!project ? <section className="empty"><h2>プロジェクトを開く</h2><p>公演ごとにフォルダを作成し、音源とパッドの設定を保存します。</p><button onClick={() => chooseProject(true)} disabled={busy}>新規プロジェクト</button></section> : <>
-      <div className="toolbar"><div><strong>{project.name}</strong><small>{directory}</small></div><div className="tabs">{project.pages.map((p, i) => <button disabled={busy} className={i === pageIndex ? "active" : ""} key={i} onClick={() => void selectPage(i)}>{p.name}</button>)}<button disabled={busy || mode !== "prepare"} onClick={addPage}>＋ ページ</button></div></div>
+      <div className="toolbar"><div><strong>{project.name}</strong><small>{directory}</small></div><div className="tabs">{project.pages.map((p, i) => <button disabled={busy} className={i === pageIndex ? "active" : ""} key={i} onClick={() => void selectPage(i)}>{p.name}</button>)}{mode === "prepare" && <><button disabled={busy} onClick={addPage}>＋ ページ</button><button disabled={busy || !page} onClick={() => {
+        if (page) setNameDialog({ kind: "renamePage", page: pageIndex, value: page.name });
+      }}>ページ名を変更</button></>}</div></div>
       <div className={mode === "prepare" ? "workspace" : "workspace performance-workspace"}>
         <div className="grid">{page?.pads.map((pad, i) => {
           const active = mode === "rehearsal" || mode === "live";
