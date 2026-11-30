@@ -718,7 +718,10 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
 
         // Observe emergency stop before consuming commands, including a subsequent resume.
         mixer.render(&mut []);
-        while let Ok(command) = commands.pop() {
+        // Leave commands arriving during this callback for the next buffer.
+        // A producer refilling the ring cannot delay rendering indefinitely.
+        for _ in 0..commands.slots() {
+            let Ok(command) = commands.pop() else { break };
             match command {
                 Command::Resume(generation) => {
                     let _ = mixer.resume(generation);
@@ -744,9 +747,10 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
         for chunk in output.chunks_mut(channels * 256) {
             let frames = chunk.len() / channels;
             let stereo = &mut buffer[..frames * 2];
+            let generation = stop.generation();
             mixer.render(stereo);
             if let Some(id) = mixer.take_stream_error() {
-                let _ = errors.push((id, 3, stop.generation()));
+                let _ = errors.push((id, 3, generation));
             }
             if failed.load(Ordering::SeqCst) != 0 {
                 stereo.fill(0.0);
