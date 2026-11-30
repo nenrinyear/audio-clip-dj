@@ -170,10 +170,12 @@ function App() {
     });
   }
   async function startPerformance() {
-    if (!outputId) { setMessage("出力機器を選択してください。"); return; }
+    if (!outputId) {
+      await openOutputSettings("会場用の機器と端子を選択してください。");
+      return;
+    }
     if (recoveryPending && !outputConfirmed) {
-      await refreshOutputs();
-      setMessage("会場出力の復帰には、出力設定でテスト音の確認が必要です。");
+      await openOutputSettings("会場出力の復帰には、テスト音の確認が必要です。");
       return;
     }
     const targetMode = recoveryPending ? previousMode.current : "rehearsal";
@@ -372,12 +374,17 @@ function App() {
     return routeAvailable;
   }
 
-  async function refreshOutputs() {
+  async function openOutputSettings(instruction?: string) {
     await run(async () => {
+      setShowOutputs(true);
       const devices = await invoke<OutputDevice[]>("list_outputs");
       updateOutputs(devices);
-      setShowOutputs(true);
+      if (instruction) setMessage(instruction);
     });
+  }
+
+  function refreshOutputs() {
+    return openOutputSettings();
   }
 
   const monitorConflict = useMemo(() => {
