@@ -246,12 +246,16 @@ function App() {
       await invoke("check_live_readiness");
       if (stopCount.current !== initialStopCount) return;
       const expectedStopCount = initialStopCount + 1;
-      await stopAll();
+      reflectStop();
+      await invoke("stop_all");
       if (stopCount.current !== expectedStopCount) return;
       const token = await resumeAudio("resume_performance", expectedStopCount, { requireLiveReadiness: true });
       if (token === null) return;
       if (stopCount.current !== expectedStopCount) { await invoke("stop_all"); return; }
-      generation.current = token; previousMode.current = "live"; setMode("live");
+      generation.current = token;
+      previousMode.current = "live";
+      setStopReason("");
+      setMode("live");
     });
   }
   async function leavePerformance() {
