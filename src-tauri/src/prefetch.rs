@@ -120,22 +120,6 @@ impl Drop for StreamOwner {
     }
 }
 
-fn skip(
-    decoder: &mut StreamDecoder,
-    frames: u64,
-    cancelled: impl Fn() -> bool,
-) -> Result<(), String> {
-    for index in 0..frames {
-        if index % 1024 == 0 && cancelled() {
-            return Err("先読みを中止しました".into());
-        }
-        if decoder.next_frame()?.is_none() {
-            return Err("再生範囲が音源の長さを超えています".into());
-        }
-    }
-    Ok(())
-}
-
 /// Prepare a range and prefill the queue before reporting readiness. The owner
 /// must remain alive until the reader has been removed from the audio callback.
 pub fn prepare(
@@ -180,8 +164,7 @@ pub(crate) fn prepare_validated(
         return Err("再生範囲が音源の長さを超えています".into());
     }
     let length = end - start;
-    let mut decoder = StreamDecoder::open(path, rate)?;
-    skip(&mut decoder, start, &cancelled)?;
+    let mut decoder = StreamDecoder::open_at(path, rate, start, &cancelled)?;
     let prefix_len = (prefix_frames as u64).min(length) as usize;
     let mut prefix = Vec::with_capacity(prefix_len);
     for frame in 0..prefix_len {
@@ -317,12 +300,13 @@ impl Worker {
     }
 
     fn reopen_after_prefix(&mut self) -> Result<(), String> {
-        self.decoder = StreamDecoder::open(&self.path, self.rate)?;
-        skip(
-            &mut self.decoder,
+        self.decoder = StreamDecoder::open_at(
+            &self.path,
+            self.rate,
             self.start + self.prefix.len() as u64,
             || self.stop.load(Ordering::Acquire),
-        )
+        )?;
+        Ok(())
     }
 
     fn produce_one(&mut self) -> Result<(), String> {
@@ -432,13 +416,14 @@ mod tests {
     #[test]
     fn cancelled_worker_does_not_scan_to_a_late_start_position() {
         let file = audio();
-        let mut decoder = StreamDecoder::open(file.path(), 8_000).unwrap();
         let stop = AtomicBool::new(true);
         assert_eq!(
-            skip(&mut decoder, u64::MAX, || stop.load(Ordering::Acquire)).unwrap_err(),
+            StreamDecoder::open_at(file.path(), 8_000, u64::MAX, || stop
+                .load(Ordering::Acquire))
+            .err()
+            .unwrap(),
             "先読みを中止しました"
         );
-        assert_eq!(decoder.next_frame().unwrap(), Some([0.0; 2]));
     }
 
     #[test]

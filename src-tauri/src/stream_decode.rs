@@ -87,6 +87,52 @@ impl StreamDecoder {
         })
     }
 
+    /// Open at an output-frame offset without resampling the discarded audio.
+    /// Decode preceding packets so codecs such as MP3 retain their history.
+    pub(crate) fn open_at(
+        path: &Path,
+        output_rate: u32,
+        offset: u64,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self, String> {
+        if cancelled() {
+            return Err("先読みを中止しました".into());
+        }
+        let mut decoder = Self::open(path, output_rate)?;
+        if offset == 0 {
+            return Ok(decoder);
+        }
+
+        let range_error = || "再生範囲が音源の長さを超えています".to_string();
+        let mut frame = decoder.source_frame()?.ok_or_else(range_error)?;
+        let rate = decoder.source_rate.ok_or_else(range_error)?;
+        let source_index =
+            u64::try_from(u128::from(offset) * u128::from(rate) / u128::from(output_rate))
+                .map_err(|_| range_error())?;
+        let mut remaining = source_index;
+        while remaining != 0 {
+            if cancelled() {
+                return Err("先読みを中止しました".into());
+            }
+            let available = (decoder.packet.len() - decoder.packet_pos) as u64;
+            let skip = (remaining - 1).min(available);
+            decoder.packet_pos += skip as usize;
+            remaining -= skip + 1;
+            frame = decoder.source_frame()?.ok_or_else(range_error)?;
+        }
+        if rate == output_rate {
+            // Return the selected frame through the normal unresampled path.
+            decoder.packet_pos -= 1;
+        } else {
+            decoder.current = Some(frame);
+            decoder.next = decoder.source_frame()?;
+            decoder.source_index = source_index;
+            decoder.output_index = offset;
+            decoder.initialized = true;
+        }
+        Ok(decoder)
+    }
+
     pub(crate) fn estimated_source_frames(&self) -> Option<u64> {
         self.estimated_source_frames
     }
@@ -284,6 +330,14 @@ mod tests {
                 assert!((a - b).abs() < 0.000_01, "{output_rate}: {a} != {b}");
             }
             assert!(decoder.next_frame().unwrap().is_none());
+            for offset in [1, 1023, 4097, actual.len() / 2 - 1] {
+                let mut decoder =
+                    StreamDecoder::open_at(file.path(), output_rate, offset as u64, || false)
+                        .unwrap();
+                for frame in actual[offset * 2..].chunks_exact(2).take(8) {
+                    assert_eq!(decoder.next_frame().unwrap(), Some([frame[0], frame[1]]));
+                }
+            }
         }
     }
 
