@@ -34,6 +34,13 @@ cpal = "0.18"
 rtrb = "0.4.1"
 
 
+# Keep MP3 decoding responsive when running the app with Tauri dev.
+[profile.dev.package.symphonia-bundle-mp3]
+opt-level = 3
+
+[profile.dev.package.symphonia-core]
+opt-level = 3
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1
