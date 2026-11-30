@@ -138,8 +138,6 @@ function App() {
     const key = `${pageNumber}-${padNumber}`;
     try {
       await invoke("play_pad", { page: pageNumber, pad: padNumber, generation: token });
-      if (generation.current !== token) return;
-      setPadErrors(current => { if (!(key in current)) return current; const next = { ...current }; delete next[key]; return next; });
     } catch (error) {
       if (generation.current !== token) return;
       setPadErrors(current => ({ ...current, [key]: String(error) }));
@@ -284,12 +282,16 @@ function App() {
         if (!isCurrent() || stops !== stopCount.current) return;
         const armed = generation.current !== null;
         setPlayback(armed ? status : { ...status, peak: 0, playing: [] });
-        if (armed && status.errors.length) {
+        if (armed && (status.playing.length || status.errors.length)) {
           setPadErrors(current => {
+            if (!status.errors.length && !Object.keys(current).length) return current;
             const next = { ...current };
+            for (const voice of status.playing) delete next[`${voice.page}-${voice.pad}`];
             for (const error of status.errors) next[`${error.page}-${error.pad}`] = error.reason;
             return next;
           });
+        }
+        if (armed && status.errors.length) {
           const error = status.errors[status.errors.length - 1];
           setMessage(`「${error.name}」を再生できません: ${error.reason}`);
         }
@@ -662,7 +664,7 @@ function App() {
         <label className="check"><input type="checkbox" checked={draft.enabled} onChange={e => changeDraft({ ...draft, enabled: e.target.checked })} />有効</label>
         <p className="save-state" role="status">{saveState === "saved" ? "保存済み" : saveState === "pending" ? "変更を保存待ち" : saveState === "saving" ? "保存中" : "保存に失敗しました。設定を修正して再試行してください"}</p><div className="actions"><button className="primary" disabled={busy} onClick={() => savePad()}>今すぐ保存</button><button disabled={busy} onClick={() => savePad(true)}>パッドを消去</button></div>
       </fieldset>}</>}</aside>}</div>
-      {mode !== "prepare" && <footer className="performance-footer"><h3>再生中のBGM</h3>{playback?.playing.filter(voice => voice.bgm).map(voice => <p key={`${voice.page}-${voice.pad}`}><strong>{voice.name}</strong>{voice.looping && <span className="loop-badge">ループ</span>}<br />{voice.looping ? <small>繰り返し再生中</small> : <span className={voice.remainingSeconds <= 10 ? "bgm-near-end" : ""}>残り {Math.ceil(voice.remainingSeconds)} 秒</span>}</p>)}{!playback?.playing.some(voice => voice.bgm) && <p>再生なし</p>}<button disabled={mode !== "rehearsal" && mode !== "live"} onClick={() => { const token = generation.current; if (token !== null) void invoke("stop_bgm", { generation: token }).catch(error => setMessage(String(error))); }}>BGM停止</button></footer>}
+      {mode !== "prepare" && <footer className="performance-footer"><h3>再生中のBGM</h3>{playback?.playing.filter(voice => voice.bgm).map(voice => <p key={`${voice.page}-${voice.pad}`}><strong>{voice.name}</strong>{voice.looping && <span className="loop-badge">ループ</span>}<br />{voice.looping ? <small>次のループまで {Math.ceil(voice.remainingSeconds)} 秒</small> : <span className={voice.remainingSeconds <= 10 ? "bgm-near-end" : ""}>残り {Math.ceil(voice.remainingSeconds)} 秒</span>}</p>)}{!playback?.playing.some(voice => voice.bgm) && <p>再生なし</p>}<button disabled={mode !== "rehearsal" && mode !== "live"} onClick={() => { const token = generation.current; if (token !== null) void invoke("stop_bgm", { generation: token }).catch(error => setMessage(String(error))); }}>BGM停止</button></footer>}
     </>}
   </main>;
 }
