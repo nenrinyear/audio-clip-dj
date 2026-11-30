@@ -78,17 +78,22 @@ async fn open_project(
 }
 
 #[tauri::command]
-fn save_project(
+async fn save_project(
     directory: String,
     project: Project,
     lock: tauri::State<'_, StorageLock>,
 ) -> Result<(), String> {
-    let _guard = lock.0.lock().map_err(|e| e.to_string())?;
-    let path = Path::new(&directory);
-    if !path.join("project.json").is_file() {
-        return Err("プロジェクトが見つかりません".into());
-    }
-    storage::save(path, &project)
+    let lock = lock.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = lock.lock().map_err(|error| error.to_string())?;
+        let path = Path::new(&directory);
+        if !path.join("project.json").is_file() {
+            return Err("プロジェクトが見つかりません".into());
+        }
+        storage::save(path, &project)
+    })
+    .await
+    .map_err(|error| format!("プロジェクトを保存できません: {error}"))?
 }
 
 #[tauri::command]

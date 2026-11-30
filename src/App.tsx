@@ -505,8 +505,12 @@ function App() {
       setMessage("音源をコピーし、再生できるか確認しています…");
       const asset = await invoke<string>("import_audio", { directory, source });
       const name = source.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, "") || "音源";
-      changeDraft({ name, asset, kind: "effect", color: "neutral", key: null, gain: 1, startSeconds: 0, endSeconds: null, looping: false, repeat: "ignore", fadeMs: 500, enabled: true });
-      setMessage("音源を取り込みました。");
+      const current = draftRef.current;
+      changeDraft(current
+        ? { ...current, asset, startSeconds: 0, endSeconds: null }
+        : { name, asset, kind: "effect", color: "neutral", key: null, gain: 1, startSeconds: 0, endSeconds: null, looping: false, repeat: "ignore", fadeMs: 500, enabled: true });
+      await flushDraft();
+      setMessage("音源を取り込み、パッドを保存しました。");
     });
   }
 
