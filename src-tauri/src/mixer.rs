@@ -21,6 +21,8 @@ pub struct Voice {
     pub looping: bool,
     pub bgm: bool,
     pub fade_frames: usize,
+    pub fade_in_frames: Option<usize>,
+    pub fade_at_end: bool,
     pub restart_on_repeat: bool,
     level: f64,
     target: f64,
@@ -49,6 +51,8 @@ impl Voice {
             looping: looping && bgm,
             bgm,
             fade_frames,
+            fade_in_frames: None,
+            fade_at_end: false,
             restart_on_repeat: false,
             level: 1.0,
             target: 1.0,
@@ -126,7 +130,13 @@ impl Mixer {
         }
         if let Some(current) = self.voices.iter_mut().flatten().find(|v| v.id == voice.id) {
             if !voice.bgm && voice.restart_on_repeat {
-                current.position = current.start;
+                current.start = voice.start;
+                current.position = voice.start;
+                current.end = voice.end;
+                if let Some(frames) = current.fade_in_frames {
+                    current.level = if frames == 0 { 1.0 } else { 0.0 };
+                    current.fade_to(1.0, frames);
+                }
                 return Ok(());
             }
             return Err("already playing");
@@ -148,7 +158,17 @@ impl Mixer {
                     .position(|slot| slot.as_ref().is_some_and(|voice| voice.bgm))
             })
             .flatten();
-        let replace_bgm = voice.fade_frames == 0 && current_bgm.is_some();
+        let outgoing_fade =
+            current_bgm
+                .and_then(|i| self.voices[i].as_ref())
+                .map_or(0, |current| {
+                    if voice.fade_at_end || voice.fade_in_frames.is_some() || current.fade_at_end {
+                        current.fade_frames
+                    } else {
+                        voice.fade_frames
+                    }
+                });
+        let replace_bgm = outgoing_fade == 0 && current_bgm.is_some();
         let slot = if replace_bgm {
             current_bgm
         } else {
@@ -164,20 +184,36 @@ impl Mixer {
         }
         if !replace_bgm && let Some(current) = current_bgm {
             if let Some(current) = &mut self.voices[current] {
-                current.fade_to(0.0, voice.fade_frames);
+                current.fade_to(0.0, outgoing_fade);
             }
+        }
+        let fade_in = voice.fade_in_frames.unwrap_or_else(|| {
+            if current_bgm.is_some() {
+                voice.fade_frames
+            } else {
+                0
+            }
+        });
+        if fade_in > 0 {
             voice.level = 0.0;
-            voice.fade_to(1.0, voice.fade_frames);
+            voice.fade_to(1.0, fade_in);
         }
         self.voices[slot] = Some(voice);
         Ok(())
     }
+    #[cfg(test)]
     pub fn stop_bgm(&mut self, generation: u64) {
+        self.stop_voice(None, generation);
+    }
+    pub fn stop_voice(&mut self, id: Option<usize>, generation: u64) {
         if !self.armed || generation != self.generation || generation != self.stop.generation() {
             return;
         }
         for slot in &mut self.voices {
-            let Some(voice) = slot.as_mut().filter(|voice| voice.bgm) else {
+            let Some(voice) = slot
+                .as_mut()
+                .filter(|voice| id.map_or(voice.bgm, |id| voice.id == id))
+            else {
                 continue;
             };
             if voice.fade_frames == 0 {
@@ -253,6 +289,12 @@ impl Mixer {
                             continue;
                         }
                     }
+                    let remaining = (voice.end - voice.position) / 2;
+                    let end_gain = if !voice.looping && voice.fade_at_end && voice.fade_frames > 0 {
+                        (remaining as f64 / voice.fade_frames as f64).min(1.0)
+                    } else {
+                        1.0
+                    };
                     let group_gain = if voice.bgm {
                         self.bgm_gain
                     } else {
@@ -260,6 +302,7 @@ impl Mixer {
                     };
                     let gain = f64::from(voice.gain)
                         * voice.level
+                        * end_gain
                         * f64::from(group_gain)
                         * f64::from(self.master);
                     let [sample_left, sample_right] = if let Some(stream) = &voice.stream {
@@ -350,6 +393,23 @@ mod tests {
                 .is_ok()
         );
     }
+    #[test]
+    fn stopping_one_pad_keeps_other_voices_and_rejects_stale_stop() {
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(2, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        mixer.play(voice(1, true, true, 0), generation).unwrap();
+        mixer.play(voice(2, false, false, 0), generation).unwrap();
+        mixer.stop_voice(Some(1), generation.wrapping_add(1));
+        assert_eq!(mixer.active_voices().count(), 2);
+        mixer.stop_voice(Some(2), generation);
+        assert_eq!(
+            mixer.active_voices().map(|(id, ..)| id).collect::<Vec<_>>(),
+            vec![1]
+        );
+    }
+
     #[test]
     fn stop_rejects_old_commands_and_silences_voices() {
         let stop = StopSignal::default();

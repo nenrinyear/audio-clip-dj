@@ -34,6 +34,8 @@ pub fn output_roles() -> [OutputRole; 2] {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
+    #[serde(default)]
+    pub notes: String,
     pub name: String,
     pub pads: Vec<Option<Pad>>,
 }
@@ -54,6 +56,10 @@ pub struct Pad {
     #[serde(default)]
     pub repeat: RepeatAction,
     pub fade_ms: u32,
+    #[serde(default)]
+    pub fade_in_ms: Option<u32>,
+    #[serde(default)]
+    pub fade_out_ms: Option<u32>,
     pub enabled: bool,
 }
 

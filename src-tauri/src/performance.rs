@@ -35,7 +35,7 @@ pub struct PerformanceStatus {
 
 struct PreparedPage {
     name: String,
-    pads: Vec<Option<(usize, Pad)>>,
+    pads: Vec<Option<(usize, Pad, std::path::PathBuf, Option<(f64, usize)>)>>,
 }
 #[derive(Default)]
 pub struct Performance {
@@ -114,7 +114,7 @@ impl Performance {
                         });
                         let path = directory.join("assets").join(&pad.asset);
                         match self.engine.prepare(&path, &pad, generation) {
-                            Ok(index) => Some((index, pad)),
+                            Ok(index) => Some((index, pad, path, None)),
                             Err(error) => {
                                 errors.push(format!("{} / {}: {}", page.name, pad.name, error));
                                 update(PreparationUpdate::Error {
@@ -165,7 +165,7 @@ impl Performance {
 
         let mut errors = Vec::new();
         for page in pages {
-            for (index, pad) in page.pads.iter().flatten() {
+            for (index, pad, _, _) in page.pads.iter().flatten() {
                 if failed_clips.binary_search(index).is_ok() {
                     errors.push(format!(
                         "{} / {}: BGMの先読みが停止しました",
@@ -192,15 +192,60 @@ impl Performance {
         self.engine.resume(generation)?;
         Ok(generation)
     }
-    pub fn play(&self, page: usize, pad: usize, generation: u64) -> Result<(), String> {
+    pub fn prepare_start(
+        &self,
+        page: usize,
+        pad: usize,
+        generation: u64,
+        start: f64,
+    ) -> Result<(), String> {
+        if !start.is_finite() || start < 0.0 {
+            return Err("開始位置が不正です".into());
+        }
+        let mut guard = self.pads.lock().map_err(|e| e.to_string())?;
+        let (_, settings, path, adjusted) = guard
+            .as_mut()
+            .and_then(|pages| pages.get_mut(page))
+            .and_then(|page| page.pads.get_mut(pad))
+            .and_then(Option::as_mut)
+            .ok_or("パッドが準備されていません")?;
+        if start == settings.start_seconds || adjusted.is_some_and(|(cached, _)| cached == start) {
+            return Ok(());
+        }
+        let mut changed = settings.clone();
+        changed.start_seconds = start;
+        let prepared = self.engine.prepare(path, &changed, generation)?;
+        if let Some((_, old)) = adjusted.replace((start, prepared)) {
+            self.engine.retire_clip(old);
+        }
+        Ok(())
+    }
+
+    pub fn play(
+        &self,
+        page: usize,
+        pad: usize,
+        generation: u64,
+        start_seconds: Option<f64>,
+    ) -> Result<(), String> {
         let guard = self.pads.lock().map_err(|e| e.to_string())?;
-        let (index, settings) = guard
+        let (id, settings, _, adjusted) = guard
             .as_ref()
             .and_then(|pages| pages.get(page))
             .and_then(|page| page.pads.get(pad))
             .and_then(Option::as_ref)
             .ok_or("パッドが準備されていません")?;
-        self.engine.play(*index, settings, generation)
+        let start = start_seconds.unwrap_or(settings.start_seconds);
+        let prepared = if start == settings.start_seconds {
+            *id
+        } else {
+            adjusted
+                .filter(|(value, _)| *value == start)
+                .map(|(_, index)| index)
+                .ok_or("変更した開始位置が準備されていません")?
+        };
+        self.engine
+            .play_prepared(prepared, *id, settings, generation)
     }
     pub fn set_master(&self, gain: f32) -> Result<(), String> {
         self.engine.set_master(gain)
@@ -215,7 +260,7 @@ impl Performance {
         let mut playing = Vec::new();
         for (page_index, page) in pages.iter().enumerate() {
             for (pad_index, pad) in page.pads.iter().enumerate() {
-                if let Some((id, settings)) = pad
+                if let Some((id, settings, _, _)) = pad
                     && let Some(voice) = status.voices.iter().find(|voice| voice.id == *id)
                 {
                     playing.push(PlayingPad {
@@ -235,14 +280,14 @@ impl Performance {
             .filter_map(|(id, reason)| {
                 pages.iter().enumerate().find_map(|(page, prepared)| {
                     prepared.pads.iter().enumerate().find_map(|(pad, item)| {
-                        item.as_ref()
-                            .filter(|(index, _)| index == id)
-                            .map(|(_, settings)| PadError {
+                        item.as_ref().filter(|(index, _, _, _)| index == id).map(
+                            |(_, settings, _, _)| PadError {
                                 page,
                                 pad,
                                 name: settings.name.clone(),
                                 reason: (*reason).to_string(),
-                            })
+                            },
+                        )
                     })
                 })
             })
@@ -257,7 +302,17 @@ impl Performance {
         })
     }
     pub fn stop_bgm(&self, generation: u64) -> Result<(), String> {
-        self.engine.stop_bgm(generation)
+        self.engine.stop_voice(None, generation)
+    }
+    pub fn stop_pad(&self, page: usize, pad: usize, generation: u64) -> Result<(), String> {
+        let guard = self.pads.lock().map_err(|e| e.to_string())?;
+        let (id, _, _, _) = guard
+            .as_ref()
+            .and_then(|pages| pages.get(page))
+            .and_then(|page| page.pads.get(pad))
+            .and_then(Option::as_ref)
+            .ok_or("パッドが準備されていません")?;
+        self.engine.stop_voice(Some(*id), generation)
     }
     pub fn stop(&self) {
         self.engine.stop();

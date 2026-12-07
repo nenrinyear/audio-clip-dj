@@ -71,7 +71,7 @@ pub struct EngineStatus {
 enum Command {
     Resume(u64),
     Play(Voice, u64),
-    StopBgm(u64),
+    StopVoice(Option<usize>, u64),
 }
 struct PreparedClip {
     clip: Clip,
@@ -91,7 +91,8 @@ struct Session {
     rate: u32,
     device_id: String,
     first_channel: usize,
-    clips: Vec<PreparedClip>,
+    clips: Vec<Option<PreparedClip>>,
+    retired_clips: Vec<usize>,
     validated_bgm_frames: std::collections::HashMap<PathBuf, u64>,
     telemetry: Arc<Telemetry>,
 }
@@ -299,6 +300,7 @@ impl Engine {
             device_id: id,
             first_channel,
             clips: Vec::new(),
+            retired_clips: Vec::new(),
             validated_bgm_frames: std::collections::HashMap::new(),
             telemetry,
         });
@@ -326,7 +328,24 @@ impl Engine {
         if session.stop.generation() != generation {
             return Err("音源の準備を中止しました".into());
         }
-        let used: usize = session.clips.iter().map(|clip| clip.samples_reserved).sum();
+        session.retired_clips.retain(|&index| {
+            let slot = &mut session.clips[index];
+            if slot
+                .as_ref()
+                .and_then(|clip| clip.stream.as_ref())
+                .is_some_and(|stream| Arc::strong_count(stream) > 1)
+            {
+                return true;
+            }
+            *slot = None;
+            false
+        });
+        let used: usize = session
+            .clips
+            .iter()
+            .flatten()
+            .map(|clip| clip.samples_reserved)
+            .sum();
         let remaining = MAX_PREPARED_SAMPLES.saturating_sub(used);
         let start = (pad.start_seconds * session.rate as f64).floor() as usize;
         let end = pad
@@ -389,6 +408,7 @@ impl Engine {
             let shared = session
                 .clips
                 .iter()
+                .flatten()
                 .find(|clip| clip.resident_asset.as_deref() == Some(path));
             let (clip, samples_reserved) = if let Some(shared) = shared {
                 (shared.clip.clone(), 0)
@@ -418,8 +438,19 @@ impl Engine {
                 stream_owner: None,
             }
         };
-        session.clips.push(prepared);
+        if let Some(index) = session.clips.iter().position(Option::is_none) {
+            session.clips[index] = Some(prepared);
+            return Ok(index);
+        }
+        session.clips.push(Some(prepared));
         Ok(session.clips.len() - 1)
+    }
+    pub fn retire_clip(&self, index: usize) {
+        if let Ok(mut guard) = self.session.lock()
+            && let Some(session) = guard.as_mut()
+        {
+            session.retired_clips.push(index);
+        }
     }
     pub fn failed_prepared_clips(&self) -> Result<Vec<usize>, String> {
         let guard = self.session.lock().map_err(|error| error.to_string())?;
@@ -432,8 +463,8 @@ impl Engine {
             .iter()
             .enumerate()
             .filter(|(_, clip)| {
-                clip.stream_owner
-                    .as_ref()
+                clip.as_ref()
+                    .and_then(|clip| clip.stream_owner.as_ref())
                     .is_some_and(StreamOwner::has_failed)
             })
             .map(|(index, _)| index)
@@ -453,7 +484,17 @@ impl Engine {
             .push(Command::Resume(generation))
             .map_err(|_| "操作が混み合っています".to_string())
     }
+    #[cfg(test)]
     pub fn play(&self, index: usize, pad: &Pad, generation: u64) -> Result<(), String> {
+        self.play_prepared(index, index, pad, generation)
+    }
+    pub fn play_prepared(
+        &self,
+        index: usize,
+        voice_id: usize,
+        pad: &Pad,
+        generation: u64,
+    ) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
         if session.failed.load(Ordering::SeqCst) != 0 {
@@ -467,20 +508,26 @@ impl Engine {
         {
             return Err("パッド設定が不正です".into());
         }
-        let prepared = session.clips.get(index).ok_or("音源が準備されていません")?;
-        let fade_frames = (u64::from(pad.fade_ms) * u64::from(session.rate) / 1000) as usize;
+        let prepared = session
+            .clips
+            .get(index)
+            .and_then(Option::as_ref)
+            .ok_or("音源が準備されていません")?;
+        let frames = |ms| (u64::from(ms) * u64::from(session.rate) / 1000) as usize;
         if session.stop.generation() != generation {
             return Err("停止後の操作です".into());
         }
         let mut voice = Voice::new(
             prepared.clip.clone(),
-            index,
+            voice_id,
             prepared.range.clone(),
             pad.gain,
             pad.looping,
             matches!(pad.kind, PadKind::Bgm),
-            fade_frames,
+            frames(pad.fade_out_ms.unwrap_or(pad.fade_ms)),
         );
+        voice.fade_in_frames = pad.fade_in_ms.map(frames);
+        voice.fade_at_end = pad.fade_out_ms.is_some();
         voice.stream = prepared.stream.clone();
         voice.restart_on_repeat = matches!(pad.repeat, RepeatAction::Restart);
         session
@@ -488,7 +535,7 @@ impl Engine {
             .push(Command::Play(voice, generation))
             .map_err(|_| "操作が混み合っています".into())
     }
-    pub fn stop_bgm(&self, generation: u64) -> Result<(), String> {
+    pub fn stop_voice(&self, id: Option<usize>, generation: u64) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
         if session.stop.generation() != generation {
@@ -496,7 +543,7 @@ impl Engine {
         }
         session
             .commands
-            .push(Command::StopBgm(generation))
+            .push(Command::StopVoice(id, generation))
             .map_err(|_| "操作が混み合っています".into())
     }
     pub fn set_master(&self, gain: f32) -> Result<(), String> {
@@ -810,7 +857,7 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
                         let _ = errors.push((id, code, generation));
                     }
                 }
-                Command::StopBgm(generation) => mixer.stop_bgm(generation),
+                Command::StopVoice(id, generation) => mixer.stop_voice(id, generation),
             }
         }
         let _ = mixer.set_master(f32::from_bits(telemetry.master.load(Ordering::Relaxed)));

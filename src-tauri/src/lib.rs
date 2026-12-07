@@ -40,6 +40,7 @@ fn create_project(
         output_roles: crate::project::output_roles(),
         name,
         pages: vec![Page {
+            notes: String::new(),
             name: "本編".into(),
             pads: vec![None; 16],
         }],
@@ -316,13 +317,43 @@ fn resume_preparation(
     monitor.resume(monitor_generation)
 }
 #[tauri::command]
-fn play_pad(
+async fn play_pad(
+    app: tauri::AppHandle,
+    start_seconds: Option<f64>,
+    page: usize,
+    pad: usize,
+    generation: u64,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<performance::Performance>()
+            .play(page, pad, generation, start_seconds)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn prepare_pad_start(
+    app: tauri::AppHandle,
+    page: usize,
+    pad: usize,
+    generation: u64,
+    start_seconds: f64,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<performance::Performance>()
+            .prepare_start(page, pad, generation, start_seconds)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+#[tauri::command]
+fn stop_pad(
     page: usize,
     pad: usize,
     generation: u64,
     state: tauri::State<'_, performance::Performance>,
 ) -> Result<(), String> {
-    state.play(page, pad, generation)
+    state.stop_pad(page, pad, generation)
 }
 #[tauri::command]
 fn stop_bgm(
@@ -400,7 +431,31 @@ pub fn run() {
                     let _ = app.emit("native-emergency-stop", ());
                 }
             });
+            let handle = app.handle().clone();
+            let main = tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                .on_new_window(move |url, features| {
+                    use tauri::webview::NewWindowResponse;
+                    if url.as_str() != "about:blank" {
+                        return NewWindowResponse::Deny;
+                    }
+                    match tauri::WebviewWindowBuilder::new(&handle, "settings", tauri::WebviewUrl::External(url))
+                        .window_features(features)
+                        .title("Audio Clip DJ — 設定")
+                        .build()
+                    {
+                        Ok(window) => NewWindowResponse::Create { window },
+                        Err(_) => NewWindowResponse::Deny,
+                    }
+                });
+            main.build()?;
             Ok(())
+        })
+        .on_webview_event(|webview, event| {
+            if webview.label() == "settings"
+                && let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) = event
+            {
+                let _ = webview.emit_to("main", "settings-file-drop", (paths, position.x, position.y));
+            }
         })
         .on_window_event(|window, event| {
             if window.label() == "main"
@@ -429,7 +484,9 @@ pub fn run() {
             resume_performance,
             resume_preparation,
             play_pad,
+            prepare_pad_start,
             stop_bgm,
+            stop_pad,
             stop_all,
             close_performance,
             output_failed,
