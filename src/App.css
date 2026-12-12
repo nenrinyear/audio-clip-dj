@@ -202,3 +202,12 @@ input, textarea, [contenteditable=true] { user-select: text; }
 :is(.pad-editor, .mixer-strip) .form input:not([type=checkbox]), :is(.pad-editor, .mixer-strip) select { padding: 3px 5px; min-width: 0; }
 .console :is(.pad-editor, .mixer-strip) button:not(.pad) { min-height: 30px; padding: 3px 8px; font-size: 13px; }
 :is(.pad-editor, .mixer-strip) .save-state { margin: 0; }
+
+.cue-editor { width: min(720px, 90vw); padding: 16px; color: inherit; }
+.cue-editor::backdrop { background: #0009; }
+.cue-editor h2 { overflow-wrap: anywhere; }
+.cue-editor-fields { border: 0; margin: 0 0 12px; padding: 0; min-width: 0; }
+.cue-editor .waveform { margin: 8px 0; }
+.cue-editor .waveform canvas { height: clamp(72px, 16vh, 128px); }
+.cue-editor-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.cue-editor-grid label { margin: 0; }

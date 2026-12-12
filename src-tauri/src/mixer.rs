@@ -130,13 +130,11 @@ impl Mixer {
         }
         if let Some(current) = self.voices.iter_mut().flatten().find(|v| v.id == voice.id) {
             if !voice.bgm && voice.restart_on_repeat {
-                current.start = voice.start;
-                current.position = voice.start;
-                current.end = voice.end;
-                if let Some(frames) = current.fade_in_frames {
-                    current.level = if frames == 0 { 1.0 } else { 0.0 };
-                    current.fade_to(1.0, frames);
+                if let Some(frames) = voice.fade_in_frames.filter(|&frames| frames > 0) {
+                    voice.level = 0.0;
+                    voice.fade_to(1.0, frames);
                 }
+                *current = voice;
                 return Ok(());
             }
             return Err("already playing");

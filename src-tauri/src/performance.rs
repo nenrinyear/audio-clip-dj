@@ -33,9 +33,18 @@ pub struct PerformanceStatus {
     errors: Vec<PadError>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CueEdit {
+    start_seconds: f64,
+    end_seconds: Option<f64>,
+    fade_in_ms: Option<u32>,
+    fade_out_ms: Option<u32>,
+}
+
 struct PreparedPage {
     name: String,
-    pads: Vec<Option<(usize, Pad, std::path::PathBuf, Option<(f64, usize)>)>>,
+    pads: Vec<Option<(usize, Pad, std::path::PathBuf, Option<(Pad, usize)>)>>,
 }
 #[derive(Default)]
 pub struct Performance {
@@ -192,42 +201,67 @@ impl Performance {
         self.engine.resume(generation)?;
         Ok(generation)
     }
-    pub fn prepare_start(
+    pub fn prepare_cue_edit(
         &self,
         page: usize,
         pad: usize,
         generation: u64,
-        start: f64,
+        edit: CueEdit,
     ) -> Result<(), String> {
-        if !start.is_finite() || start < 0.0 {
-            return Err("開始位置が不正です".into());
+        if !edit.start_seconds.is_finite()
+            || edit.start_seconds < 0.0
+            || edit
+                .end_seconds
+                .is_some_and(|end| !end.is_finite() || end <= edit.start_seconds)
+        {
+            return Err("再生範囲が不正です".into());
         }
         let mut guard = self.pads.lock().map_err(|e| e.to_string())?;
-        let (_, settings, path, adjusted) = guard
+        let (id, settings, path, adjusted) = guard
             .as_mut()
             .and_then(|pages| pages.get_mut(page))
             .and_then(|page| page.pads.get_mut(pad))
             .and_then(Option::as_mut)
             .ok_or("パッドが準備されていません")?;
-        if start == settings.start_seconds || adjusted.is_some_and(|(cached, _)| cached == start) {
-            return Ok(());
+        if self.engine.generation() != generation || self.engine.failed() {
+            return Err("再生の準備ができていません".into());
         }
         let mut changed = settings.clone();
-        changed.start_seconds = start;
-        let prepared = self.engine.prepare(path, &changed, generation)?;
-        if let Some((_, old)) = adjusted.replace((start, prepared)) {
+        changed.start_seconds = edit.start_seconds;
+        changed.end_seconds = edit.end_seconds;
+        changed.fade_in_ms = edit.fade_in_ms;
+        changed.fade_out_ms = edit.fade_out_ms;
+
+        let same_range = |pad: &Pad| {
+            pad.start_seconds == changed.start_seconds && pad.end_seconds == changed.end_seconds
+        };
+        let prepared = if same_range(settings) {
+            *id
+        } else if let Some((_, index)) = adjusted.as_ref().filter(|(pad, _)| same_range(pad)) {
+            *index
+        } else {
+            self.engine.prepare(path, &changed, generation)?
+        };
+        if self.engine.generation() != generation || self.engine.failed() {
+            if prepared != *id
+                && adjusted
+                    .as_ref()
+                    .is_none_or(|(_, index)| *index != prepared)
+            {
+                self.engine.retire_clip(prepared);
+            }
+            return Err("音源の準備を中止しました".into());
+        }
+        if let Some((_, old)) = adjusted.replace((changed, prepared))
+            && old != *id
+            && old != prepared
+        {
             self.engine.retire_clip(old);
         }
         Ok(())
     }
 
-    pub fn play(
-        &self,
-        page: usize,
-        pad: usize,
-        generation: u64,
-        start_seconds: Option<f64>,
-    ) -> Result<(), String> {
+    pub fn play(&self, page: usize, pad: usize, generation: u64) -> Result<(), String> {
         let guard = self.pads.lock().map_err(|e| e.to_string())?;
         let (id, settings, _, adjusted) = guard
             .as_ref()
@@ -235,15 +269,9 @@ impl Performance {
             .and_then(|page| page.pads.get(pad))
             .and_then(Option::as_ref)
             .ok_or("パッドが準備されていません")?;
-        let start = start_seconds.unwrap_or(settings.start_seconds);
-        let prepared = if start == settings.start_seconds {
-            *id
-        } else {
-            adjusted
-                .filter(|(value, _)| *value == start)
-                .map(|(_, index)| index)
-                .ok_or("変更した開始位置が準備されていません")?
-        };
+        let (settings, prepared) = adjusted
+            .as_ref()
+            .map_or((settings, *id), |(pad, index)| (pad, *index));
         self.engine
             .play_prepared(prepared, *id, settings, generation)
     }

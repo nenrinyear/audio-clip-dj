@@ -319,29 +319,28 @@ fn resume_preparation(
 #[tauri::command]
 async fn play_pad(
     app: tauri::AppHandle,
-    start_seconds: Option<f64>,
     page: usize,
     pad: usize,
     generation: u64,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<performance::Performance>()
-            .play(page, pad, generation, start_seconds)
+            .play(page, pad, generation)
     })
     .await
     .map_err(|error| error.to_string())?
 }
 #[tauri::command]
-async fn prepare_pad_start(
+async fn prepare_cue_edit(
     app: tauri::AppHandle,
     page: usize,
     pad: usize,
     generation: u64,
-    start_seconds: f64,
+    edit: performance::CueEdit,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<performance::Performance>()
-            .prepare_start(page, pad, generation, start_seconds)
+            .prepare_cue_edit(page, pad, generation, edit)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -484,7 +483,7 @@ pub fn run() {
             resume_performance,
             resume_preparation,
             play_pad,
-            prepare_pad_start,
+            prepare_cue_edit,
             stop_bgm,
             stop_pad,
             stop_all,

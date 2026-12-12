@@ -1,3 +1,4 @@
+import { CueEditor, type CueEdit } from "./CueEditor";
 import { ClipMixer, MixerStrip, PadEditor } from "./ClipMixer";
 import { createPortal } from "react-dom";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -14,9 +15,9 @@ function App() {
   const [rehearseFirst, setRehearseFirst] = useState(true);
   const [editingNotes, setEditingNotes] = useState(false);
   const [rowLayout, setRowLayout] = useState(() => localStorage.getItem("cue-layout") === "row");
-  const [adjusting, setAdjusting] = useState<string | null>(null);
-  const [startOverrides, setStartOverrides] = useState<Record<string, number>>({});
-  const startOverridesRef = useRef(startOverrides);
+  const [adjusting, setAdjusting] = useState<{ page: number; pad: number } | null>(null);
+  const [cueEdits, setCueEdits] = useState<Record<string, CueEdit>>({});
+  const [cueEditError, setCueEditError] = useState("");
   const [adjustmentPending, setAdjustmentPending] = useState(false);
   const [notes, setNotes] = useState("");
   const [directory, setDirectory] = useState("");
@@ -150,8 +151,7 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    startOverridesRef.current = {};
-    setStartOverrides({});
+    setCueEdits({});
   }, [directory]);
 
   useEffect(() => setEditingNotes(false), [directory, pageIndex]);
@@ -199,7 +199,7 @@ function App() {
     if (token === null) return;
     const key = `${pageNumber}-${padNumber}`;
     try {
-      await invoke("play_pad", { page: pageNumber, pad: padNumber, generation: token, startSeconds: startOverridesRef.current[key] ?? null });
+      await invoke("play_pad", { page: pageNumber, pad: padNumber, generation: token });
     } catch (error) {
       if (generation.current !== token) return;
       setPadErrors(current => ({ ...current, [key]: String(error) }));
@@ -275,8 +275,7 @@ function App() {
       if (token === null) { await invoke("close_performance"); return; }
       if (stopCount.current !== initialStopCount) { await invoke("stop_all"); await invoke("close_performance"); return; }
       generation.current = token;
-      startOverridesRef.current = {};
-      setStartOverrides({});
+      setCueEdits({});
       previousMode.current = targetMode;
       setPreparationStopped(false);
       setRecoveryPending(false);
@@ -345,7 +344,7 @@ function App() {
   useEffect(() => {
     function handleKey(event: KeyboardEvent) {
       if (event.key === "Escape") { event.preventDefault(); if (!event.repeat) void stopAll(); return; }
-      if ((mode !== "rehearsal" && mode !== "live") || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
+      if (adjusting || (mode !== "rehearsal" && mode !== "live") || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.isComposing) return;
       const target = event.target;
       if (target instanceof HTMLElement
           && (target.isContentEditable || target.closest("textarea, select, input:not([type=range])"))) return;
@@ -359,7 +358,7 @@ function App() {
     }
     window.addEventListener("keydown", handleKey);
     return () => window.removeEventListener("keydown", handleKey);
-  }, [mode, padShortcuts]);
+  }, [mode, padShortcuts, adjusting]);
   const performanceOpen = mode !== "prepare";
   useEffect(() => {
     if (!performanceOpen) { setPlayback(null); return; }
@@ -569,8 +568,8 @@ function App() {
 
   async function auditionPad(pageNumber: number, padNumber: number) {
     const pad = projectRef.current?.pages[pageNumber]?.pads[padNumber];
-    const start = startOverridesRef.current[`${pageNumber}-${padNumber}`];
-    await audition(pad && start !== undefined ? { ...pad, startSeconds: start } : pad, false);
+    const edit = cueEdits[`${pageNumber}-${padNumber}`];
+    await audition(pad && edit ? { ...pad, ...edit } : pad, false);
   }
 
   const [monitorActive, setMonitorActive] = useState(false);
@@ -866,27 +865,11 @@ function App() {
           {active && pad?.enabled && <div className="cue-actions">
             {playing && <><small>{playing.looping ? "次のループまで" : "残り"} {Math.ceil(playing.remainingSeconds)}秒</small><button onClick={() => void stopPad(pageIndex, i)}>停止</button></>}
             <button disabled={!monitorDeviceId || busy} onClick={() => void auditionPad(pageIndex, i)}>試聴</button>
-            <button aria-expanded={adjusting === key} onClick={() => setAdjusting(adjusting === key ? null : key)}>開始位置 {startOverrides[key] ?? pad.startSeconds}秒</button>
-            {adjusting === key && <form onSubmit={event => {
-              event.preventDefault();
-              const seconds = Number(new FormData(event.currentTarget).get("start"));
-              const token = generation.current;
-              if (token === null || adjustmentPending) return;
-              setAdjustmentPending(true);
-              void invoke("prepare_pad_start", { page: pageIndex, pad: i, generation: token, startSeconds: seconds })
-                .then(() => {
-                  if (generation.current !== token) return;
-                  const values = { ...startOverridesRef.current, [key]: seconds };
-                  startOverridesRef.current = values;
-                  setStartOverrides(values);
-                  setAdjusting(current => current === key ? null : current);
-                }).catch(error => {
-                  if (generation.current === token) setMessage(String(error));
-                }).finally(() => setAdjustmentPending(false));
-            }}>
-              <label>次回の開始（秒）<input required name="start" type="number" min="0" step="any" max={pad.endSeconds === null ? undefined : Math.max(0, pad.endSeconds - 0.001)} defaultValue={startOverrides[key] ?? pad.startSeconds} /></label>
-              <button disabled={adjustmentPending}>{adjustmentPending ? "準備中…" : "適用してロック"}</button>
-            </form>}
+            <button disabled={busy || adjustmentPending} aria-haspopup="dialog" onClick={() => {
+              setCueEditError("");
+              setAdjusting({ page: pageIndex, pad: i });
+            }}>編集</button>
+            {cueEdits[key] && <small>次回 {cueEdits[key].startSeconds.toFixed(2)}秒から</small>}
           </div>}
         </>;
         if (mixer) {
@@ -894,6 +877,26 @@ function App() {
         }
         return <section className="cue" key={key}>{controls}</section>;
       });
+  }
+
+  const editTarget = adjusting && project?.pages[adjusting.page]?.pads[adjusting.pad];
+
+  async function applyCueEdit(edit: CueEdit) {
+    const token = generation.current;
+    if (!adjusting || token === null || adjustmentPending) return;
+    const { page, pad } = adjusting;
+    setAdjustmentPending(true);
+    setCueEditError("");
+    try {
+      await invoke("prepare_cue_edit", { page, pad, generation: token, edit });
+      if (generation.current !== token) return;
+      setCueEdits(current => ({ ...current, [`${page}-${pad}`]: edit }));
+      setAdjusting(null);
+    } catch (error) {
+      if (generation.current === token) setCueEditError(String(error));
+    } finally {
+      setAdjustmentPending(false);
+    }
   }
 
   return <main className={project ? "console has-project" : "console"}>
@@ -990,6 +993,11 @@ function App() {
           {mode === "prepare" && selected !== null && <PadEditor>{clipEditor(selected, false)}</PadEditor>}
         </div>}
     </>}
+    {adjusting && editTarget && (mode === "live" || mode === "rehearsal") && <CueEditor
+      key={`${adjusting.page}-${adjusting.pad}`} directory={directory}
+      pad={{ ...editTarget, ...cueEdits[`${adjusting.page}-${adjusting.pad}`] }}
+      pending={adjustmentPending} error={cueEditError} onApply={applyCueEdit}
+      onClose={() => setAdjusting(null)} onStopAll={stopAll} />}
   </main>;
 }
 export default App;
