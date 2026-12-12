@@ -231,7 +231,12 @@ input, textarea, [contenteditable=true] { user-select: text; }
 .mixer-strip .save-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 html, body, #root { overscroll-behavior: none; }
-body:has(.console.row-mode) { overflow: hidden; }
+html:has(.console.row-mode),
+body:has(.console.row-mode),
+#root:has(.console.row-mode) {
+  height: 100%;
+  overflow: clip;
+}
 .mixer-viewport { overscroll-behavior: none; }
 .mixer-slider output { width: 6ch; text-align: end; font-variant-numeric: tabular-nums; font-family: ui-monospace, monospace; }
 .mixer-strip { width: var(--mixer-card-width, 256px); flex: 0 0 var(--mixer-card-width, 256px); }
