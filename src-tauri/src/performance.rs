@@ -213,6 +213,7 @@ impl Performance {
         pad: usize,
         generation: u64,
         edit: CueEdit,
+        apply_to_playing: bool,
     ) -> Result<(), String> {
         if !edit.gain.is_finite() || !(0.0..=1.0).contains(&edit.gain) {
             return Err("音量が不正です".into());
@@ -249,22 +250,25 @@ impl Performance {
                 && pad.end_seconds == changed.end_seconds
                 && pad.looping == changed.looping
         };
-        let prepared = if same_range(settings) {
-            *id
+        let (prepared, created) = if same_range(settings) {
+            (*id, false)
         } else if let Some((_, index)) = adjusted.as_ref().filter(|(pad, _)| same_range(pad)) {
-            *index
+            (*index, false)
         } else {
-            self.engine.prepare(path, &changed, generation)?
+            (self.engine.prepare(path, &changed, generation)?, true)
         };
-        if self.engine.generation() != generation || self.engine.failed() {
-            if prepared != *id
-                && adjusted
-                    .as_ref()
-                    .is_none_or(|(_, index)| *index != prepared)
-            {
+        let result = if apply_to_playing {
+            self.engine.update_voice_mix(*id, &changed, generation)
+        } else if self.engine.generation() != generation || self.engine.failed() {
+            Err("音源の準備を中止しました".into())
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result {
+            if created {
                 self.engine.retire_clip(prepared);
             }
-            return Err("音源の準備を中止しました".into());
+            return Err(error);
         }
         if let Some((_, old)) = adjusted.replace((changed, prepared))
             && old != *id

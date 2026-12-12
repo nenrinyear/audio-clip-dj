@@ -893,7 +893,7 @@ function App() {
         <label className="fade-field">フェードアウト（ms）<input type="number" min="0" value={draft.fadeOutMs ?? draft.fadeMs} onChange={event => update({ ...draft, fadeOutMs: Number(event.target.value) })} /></label></>}
         <label className="check"><input type="checkbox" disabled={live} checked={draft.enabled} onChange={e => update({ ...draft, enabled: e.target.checked })} />有効</label>
         {live ? <>
-          <p className="save-state" role="status" title={cueEditError || undefined}>{unlocked ? (cueEditError || (adjustmentPending ? "音源を準備中…" : "次回の再生を編集中")) : "編集ロック中"}</p>
+          <p className="save-state" role="status" title={cueEditError || (unlocked ? "音量とフェードは再生中の音に適用します。再生範囲とループは次回から反映します。" : undefined)}>{unlocked ? (cueEditError || (adjustmentPending ? "音源を準備中…" : "クリップを編集中")) : "編集ロック中"}</p>
           <div className="actions">
             <button className="primary" disabled={!unlocked || adjustmentPending} onClick={() => void applyCueEdit(draft)}>適用してロック</button>
             <button disabled={!unlocked || adjustmentPending} onClick={() => { setAdjusting(null); setInlineCueDraft(null); }}>取消</button>
@@ -1009,7 +1009,7 @@ function App() {
     try {
       const { startSeconds, endSeconds, fadeInMs, fadeOutMs, gain, looping, repeat } = edit;
       const settings = { startSeconds, endSeconds, fadeInMs, fadeOutMs, gain, looping, repeat };
-      await invoke("prepare_cue_edit", { page, pad, generation: token, edit: settings });
+      await invoke("prepare_cue_edit", { page, pad, generation: token, edit: settings, applyToPlaying: inlineCueDraft !== null });
       if (generation.current !== token) return;
       setCueEdits(current => ({ ...current, [`${page}-${pad}`]: settings }));
       setAdjusting(null);

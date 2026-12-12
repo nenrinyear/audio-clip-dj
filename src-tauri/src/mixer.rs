@@ -23,6 +23,14 @@ pub(crate) fn transport_level(level: f32, paused: bool, step: f32) -> f32 {
     }
 }
 
+pub(crate) struct VoiceMix {
+    pub gain: f32,
+    pub fade_in: usize,
+    pub fade_out: usize,
+    pub fade_at_end: bool,
+    pub smoothing_frames: usize,
+}
+
 pub struct Voice {
     pub clip: Clip,
     pub stream: Option<Arc<Mutex<StreamReader>>>,
@@ -47,6 +55,8 @@ pub struct Voice {
     fade_start: f64,
     fade_length: usize,
     fade_elapsed: usize,
+    mix_correction: f64,
+    mix_correction_frames: usize,
 }
 impl Voice {
     pub fn new(
@@ -82,6 +92,8 @@ impl Voice {
             fade_start: 1.0,
             fade_length: 0,
             fade_elapsed: 0,
+            mix_correction: 0.0,
+            mix_correction_frames: 0,
         }
     }
     fn fade_to(&mut self, target: f64, frames: usize) {
@@ -93,6 +105,57 @@ impl Voice {
             self.level = target;
         }
     }
+    fn natural_end_gain(&self) -> f64 {
+        if self.looping || !self.fade_at_end || self.fade_frames == 0 {
+            return 1.0;
+        }
+        let remaining = (self.end - self.position) / 2;
+        (remaining as f64 / self.fade_frames as f64).min(1.0)
+    }
+
+    fn update_mix(&mut self, mix: VoiceMix) {
+        let previous_gain = f64::from(self.gain) * self.natural_end_gain() + self.mix_correction;
+        if self.target == 0.0 && self.fade_frames != mix.fade_out {
+            self.fade_to(
+                0.0,
+                mix.fade_out
+                    .saturating_sub(self.fade_elapsed)
+                    .max(mix.smoothing_frames),
+            );
+        } else if self.target == 1.0
+            && self.fade_elapsed < self.fade_length
+            && self.fade_in_frames != Some(mix.fade_in)
+        {
+            let elapsed = (self.position - self.start) / 2;
+            self.fade_to(
+                1.0,
+                mix.fade_in
+                    .saturating_sub(elapsed)
+                    .max(mix.smoothing_frames),
+            );
+        }
+        self.fade_in_frames = Some(mix.fade_in);
+        self.fade_frames = mix.fade_out;
+        self.fade_at_end = mix.fade_at_end;
+        self.gain = mix.gain;
+        self.mix_correction = previous_gain - f64::from(self.gain) * self.natural_end_gain();
+        self.mix_correction_frames = if self.mix_correction == 0.0 {
+            0
+        } else {
+            mix.smoothing_frames
+        };
+    }
+
+    fn mix_gain(&mut self) -> f64 {
+        let gain = f64::from(self.gain) * self.natural_end_gain() + self.mix_correction;
+        if self.mix_correction_frames > 0 {
+            self.mix_correction_frames -= 1;
+            self.mix_correction *=
+                self.mix_correction_frames as f64 / (self.mix_correction_frames + 1) as f64;
+        }
+        gain.max(0.0)
+    }
+
     fn advance_fade(&mut self) {
         if self.fade_elapsed < self.fade_length {
             self.fade_elapsed += 1;
@@ -258,6 +321,20 @@ impl Mixer {
             }
         }
     }
+    pub(crate) fn update_voice_mix(&mut self, id: usize, mix: VoiceMix, generation: u64) {
+        if self.armed
+            && generation == self.generation
+            && generation == self.stop.generation()
+            && let Some(voice) = self
+                .voices
+                .iter_mut()
+                .flatten()
+                .find(|voice| voice.id == id)
+        {
+            voice.update_mix(mix);
+        }
+    }
+
     pub fn pause_voice(&mut self, id: usize, generation: u64) {
         if self.armed
             && generation == self.generation
@@ -357,21 +434,14 @@ impl Mixer {
                             continue;
                         }
                     }
-                    let remaining = (voice.end - voice.position) / 2;
-                    let end_gain = if !voice.looping && voice.fade_at_end && voice.fade_frames > 0 {
-                        (remaining as f64 / voice.fade_frames as f64).min(1.0)
-                    } else {
-                        1.0
-                    };
                     let group_gain = if voice.bgm {
                         self.bgm_gain
                     } else {
                         self.effect_gain
                     };
-                    let gain = f64::from(voice.gain)
+                    let gain = voice.mix_gain()
                         * voice.level
                         * f64::from(transport_gain)
-                        * end_gain
                         * f64::from(group_gain)
                         * f64::from(self.master);
                     let [sample_left, sample_right] = if let Some(stream) = &voice.stream {
@@ -482,6 +552,44 @@ mod tests {
             mixer.active_voices().map(|(id, ..)| id).collect::<Vec<_>>(),
             vec![1]
         );
+    }
+
+    #[test]
+    fn live_mix_edit_changes_the_current_voice_without_restarting_it() {
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(1, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        let clip = Clip {
+            samples: vec![1.0; 16].into(),
+        };
+        let mut cue = Voice::new(clip, 1, 0..16, 1.0, false, false, 0);
+        cue.fade_in_frames = Some(8);
+        mixer.play(cue, generation).unwrap();
+        let mut output = [0.0; 4];
+        mixer.render(&mut output);
+        assert_eq!(output, [0.0, 0.0, 0.125, 0.125]);
+
+        mixer.update_voice_mix(
+            1,
+            VoiceMix {
+                gain: 0.5,
+                fade_in: 2,
+                fade_out: 2,
+                fade_at_end: true,
+                smoothing_frames: 1,
+            },
+            generation,
+        );
+        assert_eq!(mixer.active_voices().next().unwrap().4, 2);
+        mixer.render(&mut output);
+        assert_eq!(output, [0.25, 0.25, 0.5, 0.5]);
+        assert_eq!(mixer.active_voices().next().unwrap().4, 4);
+
+        let mut ending = [0.0; 8];
+        mixer.render(&mut ending);
+        assert_eq!(ending, [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.25, 0.25]);
+        assert_eq!(mixer.active_voices().count(), 0);
     }
 
     #[test]

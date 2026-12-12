@@ -351,10 +351,16 @@ async fn prepare_cue_edit(
     pad: usize,
     generation: u64,
     edit: performance::CueEdit,
+    apply_to_playing: bool,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<performance::Performance>()
-            .prepare_cue_edit(page, pad, generation, edit)
+        app.state::<performance::Performance>().prepare_cue_edit(
+            page,
+            pad,
+            generation,
+            edit,
+            apply_to_playing,
+        )
     })
     .await
     .map_err(|error| error.to_string())?

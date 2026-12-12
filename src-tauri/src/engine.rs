@@ -80,6 +80,7 @@ enum Command {
     Play(Voice, u64),
     StopVoice(Option<usize>, u64),
     PauseVoice(usize, u64),
+    UpdateVoiceMix(usize, crate::mixer::VoiceMix, u64),
 }
 struct PreparedClip {
     clip: Clip,
@@ -562,6 +563,32 @@ impl Engine {
             .push(Command::StopVoice(id, generation))
             .map_err(|_| "操作が混み合っています".into())
     }
+    pub fn update_voice_mix(&self, id: usize, pad: &Pad, generation: u64) -> Result<(), String> {
+        let mut guard = self.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_mut().ok_or("出力が開始されていません")?;
+        if session.stop.generation() != generation || session.failed.load(Ordering::SeqCst) != 0 {
+            return Err("再生の準備ができていません".into());
+        }
+        let frames = |ms| (u64::from(ms) * u64::from(session.rate) / 1000) as usize;
+        let mix = crate::mixer::VoiceMix {
+            gain: pad.gain,
+            fade_in: frames(
+                pad.fade_in_ms
+                    .unwrap_or(if matches!(pad.kind, PadKind::Bgm) {
+                        pad.fade_ms
+                    } else {
+                        0
+                    }),
+            ),
+            fade_out: frames(pad.fade_out_ms.unwrap_or(pad.fade_ms)),
+            fade_at_end: pad.fade_out_ms.is_some(),
+            smoothing_frames: frames(10).max(1),
+        };
+        session
+            .commands
+            .push(Command::UpdateVoiceMix(id, mix, generation))
+            .map_err(|_| "操作が混み合っています".to_string())
+    }
     pub fn pause_voice(&self, id: usize, generation: u64) -> Result<(), String> {
         let mut guard = self.session.lock().map_err(|e| e.to_string())?;
         let session = guard.as_mut().ok_or("出力が開始されていません")?;
@@ -902,6 +929,9 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
                 }
                 Command::StopVoice(id, generation) => mixer.stop_voice(id, generation),
                 Command::PauseVoice(id, generation) => mixer.pause_voice(id, generation),
+                Command::UpdateVoiceMix(id, mix, generation) => {
+                    mixer.update_voice_mix(id, mix, generation)
+                }
             }
         }
         let _ = mixer.set_master(f32::from_bits(telemetry.master.load(Ordering::Relaxed)));
