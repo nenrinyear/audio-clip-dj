@@ -36,11 +36,47 @@ export function Waveform({ directory, pad, onStart, disabled, marker = "start", 
       ctx.moveTo(x, height / 2 - amplitude); ctx.lineTo(x, height / 2 + amplitude);
     });
     ctx.stroke();
+    const fadeIn = pad.fadeInMs ?? (pad.kind === "bgm" ? pad.fadeMs : 0);
+    const fadeOut = pad.kind === "bgm" && pad.looping ? 0 : pad.fadeOutMs ?? 0;
+    const drawFade = (from: number, to: number, rising: boolean) => {
+      if (to <= from) return;
+      ctx.beginPath();
+      ctx.moveTo(from, rising ? height : 0);
+      ctx.lineTo(to, rising ? 0 : height);
+      ctx.lineTo(rising ? from : to, 0);
+      ctx.closePath();
+      ctx.fillStyle = rising ? "rgba(246, 205, 119, .24)" : "rgba(250, 192, 207, .24)";
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(from, rising ? height : 0);
+      ctx.lineTo(to, rising ? 0 : height);
+      ctx.strokeStyle = rising ? "#f6cd77" : "#fac0cf";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    };
+    const fadePixels = (ms: number) => ms / 1000 / waveform.durationSeconds * width;
+    if (fadeIn > 0 && end > start) {
+      const span = fadePixels(fadeIn);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(start, 0, end - start, height);
+      ctx.clip();
+      drawFade(start, start + span, true);
+      ctx.restore();
+    }
+    if (fadeOut > 0 && end > start) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(start, 0, end - start, height);
+      ctx.clip();
+      drawFade(end - fadePixels(fadeOut), end, false);
+      ctx.restore();
+    }
     if (!mixer) { ctx.fillStyle = "#f6cd77"; ctx.fillRect(start, 0, 2, height); }
     if (pad.endSeconds !== null) {
       ctx.fillStyle = "#fac0cf"; ctx.fillRect(Math.min(end, width - 2), 0, 2, height);
     }
-  }, [waveform, pad.startSeconds, pad.endSeconds, dragPosition, marker, mixer]);
+  }, [waveform, pad.startSeconds, pad.endSeconds, dragPosition, marker, mixer, pad.kind, pad.looping, pad.fadeMs, pad.fadeInMs, pad.fadeOutMs]);
 
   function positionAt(event: PointerEvent<HTMLCanvasElement>) {
     if (!waveform) return null;

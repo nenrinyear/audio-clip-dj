@@ -45,6 +45,7 @@ enum Source {
 }
 
 pub struct AuditionRequest<'a> {
+    pub fade_ms: [u32; 2],
     pub directory: &'a str,
     pub asset: &'a str,
     pub start_seconds: f64,
@@ -65,6 +66,7 @@ struct StreamState {
     first_channel: usize,
     token: u64,
     gain: f32,
+    fade_ms: [u32; 2],
 }
 
 #[derive(Default)]
@@ -189,6 +191,7 @@ impl Monitor {
             path,
             start_seconds: request.start_seconds,
             end_seconds: request.end_seconds,
+            fade_ms: request.fade_ms,
         };
         self.start(
             source,
@@ -251,6 +254,7 @@ impl Monitor {
                 first_channel,
                 token,
                 gain,
+                fade_ms: [0; 2],
             };
             let result = open_monitor(&device_id, request, state, worker_applied);
             match result {
@@ -333,13 +337,14 @@ enum SourceRequest {
         path: PathBuf,
         start_seconds: f64,
         end_seconds: Option<f64>,
+        fade_ms: [u32; 2],
     },
 }
 
 fn open_monitor(
     id: &str,
     request: SourceRequest,
-    state: StreamState,
+    mut state: StreamState,
     applied_rate: Arc<Mutex<Option<u32>>>,
 ) -> Result<(cpal::Stream, Option<StreamOwner>), String> {
     let id: cpal::DeviceId = id.parse().map_err(|e: cpal::Error| e.to_string())?;
@@ -354,6 +359,9 @@ fn open_monitor(
     let rate = config.sample_rate as usize;
     *applied_rate.lock().unwrap_or_else(|e| e.into_inner()) = Some(config.sample_rate);
 
+    if let SourceRequest::Clip { fade_ms, .. } = &request {
+        state.fade_ms = *fade_ms;
+    }
     let (source, owner) = build_source(request, rate)?;
 
     let stream = match format {
@@ -379,6 +387,7 @@ fn build_source(
             path,
             start_seconds,
             end_seconds,
+            ..
         } => {
             let start_frames = (start_seconds * rate as f64).floor() as u64;
             let end_frames = match end_seconds {
@@ -451,6 +460,7 @@ fn build<T: SizedSample + FromSample<f32>>(
         first_channel,
         token,
         gain,
+        fade_ms,
     } = state;
     let rate = config.sample_rate as usize;
     let channels = config.channels as usize;
@@ -459,6 +469,13 @@ fn build<T: SizedSample + FromSample<f32>>(
     let callback_finished = finished.clone();
     let mut position = 0usize;
     let mut held_peak = 0.0_f32;
+    let mut pause_gain = 1.0;
+    let pause_step = crate::mixer::transport_fade_step(rate);
+    let fade_frames = fade_ms.map(|ms| (u64::from(ms) * rate as u64 / 1000) as usize);
+    let length = match &source {
+        Source::Clip(reader) => usize::try_from(reader.length()).unwrap_or(usize::MAX),
+        Source::Tone => rate,
+    };
     device
         .build_output_stream(
             config,
@@ -469,10 +486,33 @@ fn build<T: SizedSample + FromSample<f32>>(
                     held_peak * 0.95
                 };
                 for frame in output.chunks_mut(channels) {
-                    let enabled = signal.load(Ordering::Relaxed) == token
-                        && paused_token.load(Ordering::Relaxed) != token;
-                    let (left, right, ended, source_failed) =
-                        source_value(&mut source, position, rate, enabled, gain);
+                    let paused = paused_token.load(Ordering::Relaxed) == token;
+                    let previous_pause_gain = pause_gain;
+                    pause_gain = crate::mixer::transport_level(pause_gain, paused, pause_step);
+                    let enabled =
+                        signal.load(Ordering::Relaxed) == token && (!paused || pause_gain > 0.0);
+                    let fade_in = if fade_frames[0] == 0 {
+                        1.0
+                    } else {
+                        (position as f32 / fade_frames[0] as f32).min(1.0)
+                    };
+                    let fade_out = if fade_frames[1] == 0 {
+                        1.0
+                    } else {
+                        (length.saturating_sub(position) as f32 / fade_frames[1] as f32).min(1.0)
+                    };
+                    let transport = if paused {
+                        pause_gain
+                    } else {
+                        previous_pause_gain
+                    };
+                    let (left, right, ended, source_failed) = source_value(
+                        &mut source,
+                        position,
+                        rate,
+                        enabled,
+                        gain * fade_in * fade_out * transport,
+                    );
                     held_peak = held_peak.max(left.abs().max(right.abs()).min(1.0));
                     if enabled && !ended {
                         position = position.saturating_add(1);
@@ -547,6 +587,7 @@ mod tests {
             SourceRequest::Clip {
                 path: file.path().to_owned(),
                 start_seconds: 1.0 / 8_000.0,
+                fade_ms: [0; 2],
                 end_seconds: Some(3.0 / 8_000.0),
             },
             8_000,

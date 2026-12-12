@@ -534,7 +534,11 @@ impl Engine {
             matches!(pad.kind, PadKind::Bgm),
             frames(pad.fade_out_ms.unwrap_or(pad.fade_ms)),
         );
-        voice.fade_in_frames = pad.fade_in_ms.map(frames);
+        voice.pause_step = crate::mixer::transport_fade_step(session.rate as usize);
+        voice.fade_in_frames = Some(frames(
+            pad.fade_in_ms
+                .unwrap_or_else(|| if voice.bgm { pad.fade_ms } else { 0 }),
+        ));
         voice.fade_at_end = pad.fade_out_ms.is_some();
         voice.stream = prepared.stream.clone();
         if voice.stream.is_some() {

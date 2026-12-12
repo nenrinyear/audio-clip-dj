@@ -546,6 +546,8 @@ function App() {
         asset: pad.asset,
         startSeconds: pad.startSeconds,
         endSeconds: pad.endSeconds,
+        fadeInMs: pad.fadeInMs ?? (pad.kind === "bgm" ? pad.fadeMs : 0),
+        fadeOutMs: pad.kind === "bgm" && pad.looping ? 0 : pad.fadeOutMs ?? 0,
         deviceId: monitorDeviceId,
         firstChannel: monitorFirstChannel,
         gain: monitorGain,
@@ -903,6 +905,25 @@ function App() {
       </fieldset></div>}</>;
   }
 
+  async function swapClips(from: number, to: number) {
+    if (mode !== "prepare" || busy || from === to || !page?.pads[from] || to < 0 || to >= page.pads.length) return;
+    await run(async () => {
+      await flushDraft();
+      const current = projectRef.current;
+      if (!current) return;
+      const next = structuredClone(current);
+      const pads = next.pages[pageIndex].pads;
+      [pads[from], pads[to]] = [pads[to], pads[from]];
+      await persist(next);
+      setRetainOnStop(current => {
+        const first = `${pageIndex}-${from}`;
+        const second = `${pageIndex}-${to}`;
+        return { ...current, [first]: !!current[second], [second]: !!current[first] };
+      });
+      await editPad(to);
+    });
+  }
+
   const firstEmpty = page?.pads.findIndex(pad => !pad);
   function renderClips(mixer: boolean) {
     return page?.pads.map((pad, i) => {
@@ -934,14 +955,7 @@ function App() {
               event.preventDefault();
               const from = Number(value);
               if (!Number.isInteger(from) || from < 0 || from >= (page?.pads.length ?? 0) || from === i) return;
-              void run(async () => {
-                await flushDraft();
-                const next = structuredClone(projectRef.current!);
-                const pads = next.pages[pageIndex].pads;
-                [pads[from], pads[i]] = [pads[i], pads[from]];
-                await persist(next);
-                await editPad(i);
-              });
+              void swapClips(from, i);
             }}>
             <strong title={pad?.name}>{pad?.name ?? (mode === "prepare" ? "音源を追加" : "空き")}</strong>
             {pad && <small>{pad.kind === "bgm" ? "BGM" : "効果音"}{pad.key && ` · ${pad.key}`}{playing && (playing.paused ? " · 一時停止" : " · 再生中")}</small>}
@@ -966,13 +980,19 @@ function App() {
 
         </>;
         if (mixer) {
+          const previous = page.pads.slice(0, i).reduce((previous, item, index) => item ? index : previous, -1);
+          const next = page.pads.findIndex((item, index) => !!item && index > i);
+          const reorder = mode === "prepare" && pad && <div className="actions mixer-order" aria-label="クリップの順序">
+            <button disabled={busy || previous < 0} onClick={() => void swapClips(i, previous)} aria-label={`${pad.name}を左へ`}>← 左へ</button>
+            <button disabled={busy || next < 0} onClick={() => void swapClips(i, next)} aria-label={`${pad.name}を右へ`}>右へ →</button>
+          </div>;
           const stopBehavior = pad && <label className="mixer-stop-option">停止時
             <select value={retainOnStop[key] ? "resume" : "reset"} onChange={event => {
               const retain = event.target.value === "resume";
               setRetainOnStop(current => ({ ...current, [key]: retain }));
             }}><option value="reset">開始位置に戻る</option><option value="resume">その位置を保持</option></select>
           </label>;
-          return <MixerStrip key={key} controls={controls} settings={<>{stopBehavior}{clipEditor(i, true)}</>} />;
+          return <MixerStrip key={key} controls={controls} settings={<>{reorder}{stopBehavior}{clipEditor(i, true)}</>} />;
         }
         return <section className="cue" key={key}>{controls}</section>;
       });

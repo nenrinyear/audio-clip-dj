@@ -350,3 +350,5 @@ body:has(.console.row-mode),
 .clip-meter-leds .red { --led: #ff6471; }
 .mixer-strip .form .mixer-range { padding: 0; border: 0; background: transparent; }
 .mixer-strip .form .fader-value input { padding: 2px; }
+.mixer-order { gap: 4px; }
+.mixer-order button { flex: 1 0 auto; }

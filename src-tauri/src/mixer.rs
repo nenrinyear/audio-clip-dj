@@ -10,6 +10,19 @@ pub struct Clip {
     pub samples: Arc<[f32]>,
 }
 
+/// Transport fades suppress clicks without changing the cue envelope.
+pub(crate) fn transport_fade_step(rate: usize) -> f32 {
+    1.0 / (rate.saturating_mul(30) / 1000).max(1) as f32
+}
+
+pub(crate) fn transport_level(level: f32, paused: bool, step: f32) -> f32 {
+    if paused {
+        (level - step).max(0.0)
+    } else {
+        (level + step).min(1.0)
+    }
+}
+
 pub struct Voice {
     pub clip: Clip,
     pub stream: Option<Arc<Mutex<StreamReader>>>,
@@ -17,6 +30,8 @@ pub struct Voice {
     pub position: usize,
     pub source_offset_frames: usize,
     pub paused: bool,
+    pub pause_step: f32,
+    pause_gain: f32,
     peak: f32,
     pub start: usize,
     pub end: usize,
@@ -50,6 +65,8 @@ impl Voice {
             position: range.start,
             source_offset_frames: 0,
             paused: false,
+            pause_step: 1.0,
+            pause_gain: 1.0,
             peak: 0.0,
             start: range.start,
             end: range.end,
@@ -170,7 +187,7 @@ impl Mixer {
             current_bgm
                 .and_then(|i| self.voices[i].as_ref())
                 .map_or(0, |current| {
-                    if current.paused {
+                    if current.paused && current.pause_gain == 0.0 {
                         0
                     } else if voice.fade_at_end
                         || voice.fade_in_frames.is_some()
@@ -229,9 +246,14 @@ impl Mixer {
             else {
                 continue;
             };
-            if voice.paused || voice.fade_frames == 0 {
+            if (voice.paused && voice.pause_gain == 0.0) || voice.fade_frames == 0 {
                 *slot = None;
             } else if voice.target != 0.0 {
+                if voice.paused {
+                    voice.level *= f64::from(voice.pause_gain);
+                    voice.pause_gain = 1.0;
+                    voice.paused = false;
+                }
                 voice.fade_to(0.0, voice.fade_frames);
             }
         }
@@ -313,9 +335,16 @@ impl Mixer {
             let mut right = 0.0_f64;
             for slot in &mut self.voices {
                 if let Some(voice) = slot {
-                    if voice.paused {
+                    let pause_gain = voice.pause_gain;
+                    voice.pause_gain = transport_level(pause_gain, voice.paused, voice.pause_step);
+                    if voice.paused && voice.pause_gain == 0.0 {
                         continue;
                     }
+                    let transport_gain = if voice.paused || voice.pause_step == 1.0 {
+                        voice.pause_gain
+                    } else {
+                        pause_gain
+                    };
                     if voice.level == 0.0 && voice.target == 0.0 {
                         *slot = None;
                         continue;
@@ -341,6 +370,7 @@ impl Mixer {
                     };
                     let gain = f64::from(voice.gain)
                         * voice.level
+                        * f64::from(transport_gain)
                         * end_gain
                         * f64::from(group_gain)
                         * f64::from(self.master);
@@ -452,6 +482,43 @@ mod tests {
             mixer.active_voices().map(|(id, ..)| id).collect::<Vec<_>>(),
             vec![1]
         );
+    }
+
+    #[test]
+    fn cue_fade_starts_at_trim_and_transport_fades_freeze_and_resume() {
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(1, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        let mut samples = vec![1.0; 64];
+        samples[..4].fill(-1.0);
+        let clip = Clip {
+            samples: samples.into(),
+        };
+        let make_voice = || {
+            let mut cue = Voice::new(clip.clone(), 1, 4..64, 1.0, false, false, 0);
+            cue.fade_in_frames = Some(2);
+            cue.pause_step = 0.25;
+            cue
+        };
+        mixer.play(make_voice(), generation).unwrap();
+        let mut initial = [0.0; 6];
+        mixer.render(&mut initial);
+        assert_eq!(initial, [0.0, 0.0, 0.5, 0.5, 1.0, 1.0]);
+
+        mixer.pause_voice(1, generation);
+        let mut faded = [0.0; 8];
+        mixer.render(&mut faded);
+        assert_eq!(faded, [0.75, 0.75, 0.5, 0.5, 0.25, 0.25, 0.0, 0.0]);
+        let frozen = mixer.active_voices().next().unwrap().4;
+        mixer.render(&mut faded);
+        assert_eq!(faded, [0.0; 8]);
+        assert_eq!(mixer.active_voices().next().unwrap().4, frozen);
+
+        mixer.play(make_voice(), generation).unwrap();
+        mixer.render(&mut faded);
+        assert_eq!(faded, [0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75]);
+        assert_eq!(mixer.active_voices().next().unwrap().4, frozen + 4);
     }
 
     #[test]
