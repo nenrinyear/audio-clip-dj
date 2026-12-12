@@ -14,6 +14,7 @@ pub struct PlayingPad {
     remaining_seconds: f64,
     position_seconds: f64,
     paused: bool,
+    peak: f32,
     looping: bool,
     bgm: bool,
 }
@@ -311,6 +312,7 @@ impl Performance {
                         remaining_seconds: voice.remaining_seconds,
                         position_seconds: voice.position_seconds,
                         paused: voice.paused,
+                        peak: voice.peak,
                         looping: voice.looping,
                         bgm: voice.bgm,
                     });

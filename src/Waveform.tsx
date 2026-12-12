@@ -55,7 +55,7 @@ export function Waveform({ directory, pad, onStart, disabled, marker = "start", 
 
   const percent = (seconds: number) => `${Math.max(0, Math.min(100, seconds / (waveform?.durationSeconds || 1) * 100))}%`;
   return <div className={mixer ? "waveform mixer-waveform" : "waveform"}>
-    <span>{mixer ? "△ 開始位置" : `${marker === "start" ? "開始" : "終了"}位置を波形で選択`}</span>
+    <span className="waveform-caption">{mixer ? <><i className="waveform-marker-glyph" aria-hidden="true" />開始位置</> : `${marker === "start" ? "開始" : "終了"}位置を波形で選択`}</span>
     <div className="waveform-surface">
       <canvas ref={canvasRef} width={600} height={110} aria-label="音声波形。再生位置は数値入力でも変更できます"
         style={{ visibility: waveform ? "visible" : "hidden" }}
@@ -75,7 +75,7 @@ export function Waveform({ directory, pad, onStart, disabled, marker = "start", 
         }}
         onLostPointerCapture={() => setDragPosition(null)} />
       {mixer && waveform && <>
-        <span className="waveform-start" aria-hidden="true" style={{ left: percent(dragPosition ?? pad.startSeconds) }} />
+        <span className="waveform-start waveform-marker-glyph" aria-hidden="true" style={{ left: percent(dragPosition ?? pad.startSeconds) }} />
         {playhead !== undefined && <span className="waveform-playhead" title="会場再生位置" style={{ left: percent(playhead) }} />}
         {previewHead !== undefined && <span className="waveform-playhead preview" title="試聴位置" style={{ left: percent(previewHead) }} />}
       </>}

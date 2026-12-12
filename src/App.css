@@ -258,3 +258,95 @@ body:has(.console.row-mode),
 .mixer-strip .form > :is(.waveform, .audition, .save-state, .actions) { flex: 0 0 100%; min-width: 0; }
 .mixer-strip .form > label.fade-field { grid-template-rows: 36px 30px; }
 .mixer-strip .mixer-live-preview { flex-wrap: nowrap; }
+
+/* Fieldsets keep editing locked independently of the preview transport. */
+.clip-fields { display: contents; }
+.mixer-strip .cue-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.mixer-strip .cue-actions .cue-status { flex: 0 0 100%; min-width: 0; }
+.mixer-strip .cue-actions button, .mixer-strip .audition button {
+  flex: 1 0 auto;
+  min-width: max-content;
+  padding-inline: 8px;
+}
+.mixer-strip .form > :is(.audition, .actions) { flex-wrap: wrap; }
+.mixer-strip .clip-fields > label { flex: 1 1 calc(50% - 4px); max-inline-size: calc(50% - 4px); }
+.mixer-strip .clip-fields > :is(.waveform, .save-state, .actions, .mixer-fader-bank) { flex: 0 0 100%; min-width: 0; }
+.mixer-strip .clip-fields > :is(.actions, .save-state) { margin: 0; }
+.mixer-strip .clip-fields > label { min-width: 0; line-height: 18px; }
+.mixer-strip .clip-fields > label > :is(input, select):not([type=checkbox]) { min-width: 0; max-width: 100%; height: 30px; }
+.pad-editor .clip-fields > :is(.waveform, .save-state, .actions) { grid-column: 1 / -1; }
+.waveform-caption { display: flex; gap: 4px; align-items: center; }
+.waveform-marker-glyph { display: inline-block; width: 10px; height: 8px; background: #f6cd77; clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.waveform-start { border: 0; }
+
+.mixer-range {
+  appearance: none;
+  -webkit-appearance: none;
+  direction: ltr;
+  padding: 0;
+  border: 0;
+  height: 24px;
+  background: transparent;
+  --range-direction: to right;
+}
+.mixer-range.vertical {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 28px;
+  height: 108px;
+  --range-direction: to top;
+}
+.mixer-range::-webkit-slider-runnable-track {
+  border-radius: 6px;
+  height: 6px;
+  background: linear-gradient(var(--range-direction), #719eff 0 var(--range-fill), #404854 var(--range-fill) 100%);
+}
+.mixer-range.vertical::-webkit-slider-runnable-track { width: 6px; height: 100%; }
+.mixer-range::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  border-radius: 4px;
+  width: 14px;
+  height: 14px;
+  margin-top: -4px;
+  background: #f4f7ff;
+}
+.mixer-range.vertical::-webkit-slider-thumb { margin-top: 0; margin-left: -4px; }
+.mixer-range::-moz-range-track {
+  border-radius: 6px;
+  height: 6px;
+  background: linear-gradient(var(--range-direction), #719eff 0 var(--range-fill), #404854 var(--range-fill) 100%);
+}
+.mixer-range.vertical::-moz-range-track { width: 6px; height: 100%; }
+.mixer-range::-moz-range-thumb { border: 0; border-radius: 4px; width: 14px; height: 14px; background: #f4f7ff; }
+.mixer-range:disabled { opacity: .55; }
+.mixer-fader-bank {
+  display: flex;
+  gap: 4px;
+  justify-content: space-between;
+  padding: 7px 4px;
+  border-block: 1px solid var(--console-border);
+}
+.mixer-fader, .clip-meter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.mixer-fader { flex: 1 1 0; }
+.clip-meter { flex: 0 0 30px; }
+.fader-value { width: 100%; text-align: center; }
+.fader-value input { min-width: 0; padding: 2px; text-align: center; font-size: 11px; font-variant-numeric: tabular-nums; appearance: textfield; }
+.fader-value input::-webkit-inner-spin-button, .fader-value input::-webkit-outer-spin-button { appearance: none; margin: 0; }
+.clip-meter-leds { height: 108px; width: 12px; display: flex; flex-direction: column-reverse; gap: 2px; }
+.clip-meter-leds i { flex: 1; border-radius: 2px; background: var(--led); opacity: .20; }
+.clip-meter-leds i.lit { opacity: 1; }
+.clip-meter-leds .green { --led: #39df91; }
+.clip-meter-leds .yellow { --led: #ffdc56; }
+.clip-meter-leds .red { --led: #ff6471; }
+.mixer-strip .form .mixer-range { padding: 0; border: 0; background: transparent; }
+.mixer-strip .form .fader-value input { padding: 2px; }

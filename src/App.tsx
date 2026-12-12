@@ -1,3 +1,4 @@
+import { ClipLevelMeter, MixerFader } from "./MixerControls";
 import { CueEditor, type CueEdit } from "./CueEditor";
 import { ClipMixer, MixerStrip, PadEditor } from "./ClipMixer";
 import { createPortal } from "react-dom";
@@ -846,14 +847,14 @@ function App() {
           <option value="">音源を選択</option>
           {[...reusableAssets].filter(([asset]) => asset !== draft?.asset).map(([asset, label]) => <option key={asset} value={asset}>{label}</option>)}
         </select>
-      </label>}{draft && <fieldset disabled={busy || locked} className="form">
+      </label>}{draft && <div className="form"><fieldset disabled={busy || locked} className="clip-fields">
         <label>名前<input disabled={live} value={draft.name} onChange={e => update({ ...draft, name: e.target.value })} /></label>
         <label>種別<select disabled={live} value={draft.kind} onChange={e => update({ ...draft, kind: e.target.value as Pad["kind"] })}><option value="effect">効果音</option><option value="bgm">BGM</option></select></label>
         <label>色<select disabled={live} value={draft.color ?? "neutral"} onChange={e => update({ ...draft, color: e.target.value as Pad["color"] })}><option value="neutral">標準</option><option value="blue">青</option><option value="green">緑</option><option value="amber">黄</option><option value="red">赤</option><option value="purple">紫</option></select></label>
         {draft.kind === "effect" ? <label>再押下<select value={draft.repeat ?? "ignore"} onChange={e => update({ ...draft, repeat: e.target.value as Pad["repeat"] })}><option value="ignore">無視</option><option value="restart">最初から</option></select></label>
           : <label>ループ<select value={String(draft.looping)} onChange={e => update({ ...draft, looping: e.target.value === "true" })}><option value="false">オフ</option><option value="true">オン</option></select></label>}
         <label>キー<input disabled={live} value={draft.key ?? ""} maxLength={1} onChange={e => update({ ...draft, key: e.target.value || null })} /></label>
-        <label>音量 {Math.round(draft.gain * 100)}%<input type="range" min="0" max="1" step="0.01" value={draft.gain} onChange={e => update({ ...draft, gain: Number(e.target.value) })} /></label>
+        {!mixer && <label>音量 {Math.round(draft.gain * 100)}%<input type="range" min="0" max="1" step="0.01" value={draft.gain} onChange={e => update({ ...draft, gain: Number(e.target.value) })} /></label>}
         <Waveform
           key={`${directory}:${draft.asset}`}
           directory={directory}
@@ -864,20 +865,30 @@ function App() {
           previewHead={preview && previewCue ? previewCue.start + preview.elapsedSeconds : undefined}
           onStart={startSeconds => update({ ...draft, startSeconds })}
         />
-        {(!mixer || !live) && <div className="audition">
-          <button disabled={busy || preparationStopped || !monitorDeviceId || monitorConflict || (preview !== null && !preview.paused)}
+        </fieldset>
+        <div className="audition">
+          <button disabled={busy || (live ? !draft.enabled || mode === "stopped" : preparationStopped) || !monitorDeviceId || monitorConflict || (preview !== null && !preview.paused)}
             onClick={() => preview?.paused ? void setPreviewPaused(false) : void audition(draft, !live, key)}>{preview?.paused ? "試聴再開" : "試聴"}</button>
           {mixer && <button disabled={!preview || preview.paused} onClick={() => void setPreviewPaused(true)}>一時停止</button>}
           {(mixer || monitorActive) && <button disabled={busy || (mixer ? !preview : !monitorActive)} onClick={() => {
             if (mixer && retainOnStop[key] && !preview?.paused) void setPreviewPaused(true);
             else void stopMonitor();
-          }}>{preview?.paused ? "試聴リセット" : "試聴停止"}</button>}
+          }}>{preview?.paused ? "リセット" : "試聴停止"}</button>}
           {monitorConflict && !mixer && <small className="conflict">試聴用チャンネルが会場と重なっています</small>}
-        </div>}
+        </div>
+        <fieldset disabled={busy || locked} className="clip-fields">
         <label>開始（秒）<input type="number" min="0" step="0.1" value={draft.startSeconds} onChange={e => update({ ...draft, startSeconds: Number(e.target.value) })} /></label>
         <label>終了（秒・任意）<input type="number" min="0" step="0.1" value={draft.endSeconds ?? ""} onChange={e => update({ ...draft, endSeconds: e.target.value === "" ? null : Number(e.target.value) })} /></label>
-        <label className="fade-field">フェードイン（ms）<input type="number" min="0" value={draft.fadeInMs ?? (draft.kind === "bgm" ? draft.fadeMs : 0)} onChange={event => update({ ...draft, fadeInMs: Number(event.target.value) })} /></label>
-        <label className="fade-field">フェードアウト（ms）<input type="number" min="0" value={draft.fadeOutMs ?? draft.fadeMs} onChange={event => update({ ...draft, fadeOutMs: Number(event.target.value) })} /></label>
+        {mixer ? <div className="mixer-fader-bank">
+          <MixerFader label="音量" unit="%" max={100} step={1} value={Math.round(draft.gain * 100)}
+            onChange={gain => update({ ...draft, gain: gain / 100 })} />
+          <MixerFader label="フェードIN" unit="ms" max={5000} step={10} value={draft.fadeInMs ?? (draft.kind === "bgm" ? draft.fadeMs : 0)}
+            onChange={fadeInMs => update({ ...draft, fadeInMs })} />
+          <MixerFader label="フェードOUT" unit="ms" max={5000} step={10} value={draft.fadeOutMs ?? draft.fadeMs}
+            onChange={fadeOutMs => update({ ...draft, fadeOutMs })} />
+          <ClipLevelMeter peak={Math.max(voice?.paused ? 0 : voice?.peak ?? 0, preview?.paused ? 0 : preview?.peak ?? 0)} />
+        </div> : <><label className="fade-field">フェードイン（ms）<input type="number" min="0" value={draft.fadeInMs ?? (draft.kind === "bgm" ? draft.fadeMs : 0)} onChange={event => update({ ...draft, fadeInMs: Number(event.target.value) })} /></label>
+        <label className="fade-field">フェードアウト（ms）<input type="number" min="0" value={draft.fadeOutMs ?? draft.fadeMs} onChange={event => update({ ...draft, fadeOutMs: Number(event.target.value) })} /></label></>}
         <label className="check"><input type="checkbox" disabled={live} checked={draft.enabled} onChange={e => update({ ...draft, enabled: e.target.checked })} />有効</label>
         {live ? <>
           <p className="save-state" role="status" title={cueEditError || undefined}>{unlocked ? (cueEditError || (adjustmentPending ? "音源を準備中…" : "次回の再生を編集中")) : "編集ロック中"}</p>
@@ -889,7 +900,7 @@ function App() {
           {(mixer || selected === index) && <p className="save-state" role="status">{selected !== index || saveState === "saved" ? "保存済み" : saveState === "pending" ? "変更を保存待ち" : saveState === "saving" ? "保存中" : "保存に失敗しました"}</p>}
           <div className="actions">{(mixer || selected === index) && <button className="primary" disabled={busy || selected !== index} onClick={() => savePad()}>保存</button>}<button disabled={busy} onClick={() => savePad(true, index)}>音源を外す</button></div>
         </>}
-      </fieldset>}</>;
+      </fieldset></div>}</>;
   }
 
   const firstEmpty = page?.pads.findIndex(pad => !pad);
@@ -898,7 +909,6 @@ function App() {
         const active = mode === "rehearsal" || mode === "live";
         const key = `${pageIndex}-${i}`;
         const playing = playback?.playing.find(voice => voice.page === pageIndex && voice.pad === i);
-        const preview = mixer && previewCue?.key === key && monitorStatus?.playing ? monitorStatus : null;
         if (mixer && !pad && (mode !== "prepare" || i !== firstEmpty)) return null;
         const controls = <>
           <button className={`pad ${pad ? "filled" : ""} ${playing ? "playing" : ""}`} data-color={pad?.color ?? "neutral"}
@@ -953,15 +963,7 @@ function App() {
             }}>{adjusting?.page === pageIndex && adjusting.pad === i ? "編集中" : "編集"}</button>
             {!mixer && cueEdits[key] && <small>次回 {cueEdits[key].startSeconds.toFixed(2)}秒から</small>}
           </div>}
-          {mixer && active && pad && <div className="audition mixer-live-preview">
-            <button disabled={!pad.enabled || !monitorDeviceId || busy || (!!preview && !preview.paused)}
-              onClick={() => preview?.paused ? void setPreviewPaused(false) : void auditionPad(pageIndex, i)}>{preview?.paused ? "試聴再開" : "試聴"}</button>
-            <button disabled={!preview || preview.paused} onClick={() => void setPreviewPaused(true)}>一時停止</button>
-            <button disabled={!preview} onClick={() => {
-              if (retainOnStop[key] && !preview?.paused) void setPreviewPaused(true);
-              else void stopMonitor();
-            }}>{preview?.paused ? "試聴リセット" : "試聴停止"}</button>
-          </div>}
+
         </>;
         if (mixer) {
           const stopBehavior = pad && <label className="mixer-stop-option">停止時

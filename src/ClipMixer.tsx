@@ -1,3 +1,4 @@
+import { MixerSlider } from "./MixerControls";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 export function ClipMixer({ children, count }: { children: ReactNode; count: number }) {
@@ -51,10 +52,10 @@ export function ClipMixer({ children, count }: { children: ReactNode; count: num
     <div className="mixer-toolbar actions">
       <button type="button" aria-pressed={zoom === null} onClick={() => setZoom(null)}>全体表示</button>
       <label className="master mixer-slider">表示倍率 <output>{Math.round(scale * 100)}%</output>
-        <input type="range" aria-label="表示倍率" min="10" max={Math.max(10, Math.round(size.heightLimit * 100))} value={Math.round(scale * 100)} onChange={event => setZoom(Number(event.target.value) / 100)} />
+        <MixerSlider aria-label="表示倍率" min={10} max={Math.max(10, Math.round(size.heightLimit * 100))} value={Math.round(scale * 100)} onChange={event => setZoom(Number(event.target.value) / 100)} />
       </label>
       <label className="master mixer-slider">カード幅 <output>{cardWidth}px</output>
-        <input type="range" aria-label="カード幅" min="240" max="420" step="4" value={cardWidth} onChange={event => {
+        <MixerSlider aria-label="カード幅" min={240} max={420} step="4" value={cardWidth} onChange={event => {
           const width = Number(event.target.value);
           setCardWidth(width);
           localStorage.setItem("mixer-card-width", String(width));

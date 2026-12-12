@@ -30,6 +30,7 @@ const MAX_PREPARED_SAMPLES: usize = 64 * 1024 * 1024;
 struct Telemetry {
     voices: [AtomicU64; VOICES],
     positions: [AtomicU64; VOICES],
+    levels: [AtomicU64; VOICES],
     peak: AtomicU32,
     callback_frames: AtomicU32,
     callback_count: AtomicU64,
@@ -42,6 +43,7 @@ impl Default for Telemetry {
         Self {
             voices: std::array::from_fn(|_| AtomicU64::new(0)),
             positions: std::array::from_fn(|_| AtomicU64::new(0)),
+            levels: std::array::from_fn(|_| AtomicU64::new(0)),
             peak: AtomicU32::new(0),
             callback_frames: AtomicU32::new(0),
             callback_count: AtomicU64::new(0),
@@ -58,6 +60,7 @@ pub struct VoiceStatus {
     pub remaining_seconds: f64,
     pub position_seconds: f64,
     pub paused: bool,
+    pub peak: f32,
     pub looping: bool,
     pub bgm: bool,
 }
@@ -600,7 +603,8 @@ impl Engine {
             .voices
             .iter()
             .zip(&session.telemetry.positions)
-            .filter_map(|(slot, position)| {
+            .zip(&session.telemetry.levels)
+            .filter_map(|((slot, position), level)| {
                 let value = slot.load(Ordering::Acquire);
                 if value == 0 {
                     return None;
@@ -613,6 +617,14 @@ impl Engine {
                     id: ((value >> 32) - 1) as usize,
                     remaining_seconds: (value as u32 & 0x1fff_ffff) as f64 / session.rate as f64,
                     position_seconds: f64::from(position as u32) / f64::from(session.rate),
+                    peak: {
+                        let level = level.load(Ordering::Relaxed);
+                        if level >> 32 == value >> 32 {
+                            f32::from_bits(level as u32)
+                        } else {
+                            0.0
+                        }
+                    },
                     paused: value & (1 << 29) != 0,
                     looping: value & (1 << 31) != 0,
                     bgm: value & (1 << 30) != 0,
@@ -929,22 +941,29 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
             .store((output.len() / channels) as u32, Ordering::Relaxed);
         telemetry.peak.store(peak.to_bits(), Ordering::Relaxed);
         let mut voices = mixer.active_voices();
-        for (slot, position_slot) in telemetry.voices.iter().zip(&telemetry.positions) {
-            let (value, position) =
-                voices
-                    .next()
-                    .map_or((0, 0), |(id, remaining, looping, bgm, position, paused)| {
-                        let identity = ((id as u64) + 1) << 32;
-                        (
-                            identity
-                                | remaining.min(0x1fff_ffff) as u64
-                                | ((looping as u64) << 31)
-                                | ((bgm as u64) << 30)
-                                | ((paused as u64) << 29),
-                            identity | position.min(u32::MAX as usize) as u64,
-                        )
-                    });
+        for ((slot, position_slot), level_slot) in telemetry
+            .voices
+            .iter()
+            .zip(&telemetry.positions)
+            .zip(&telemetry.levels)
+        {
+            let (value, position, level) = voices.next().map_or(
+                (0, 0, 0),
+                |(id, remaining, looping, bgm, position, paused, level)| {
+                    let identity = ((id as u64) + 1) << 32;
+                    (
+                        identity
+                            | remaining.min(0x1fff_ffff) as u64
+                            | ((looping as u64) << 31)
+                            | ((bgm as u64) << 30)
+                            | ((paused as u64) << 29),
+                        identity | position.min(u32::MAX as usize) as u64,
+                        identity | u64::from(level.to_bits()),
+                    )
+                },
+            );
             position_slot.store(position, Ordering::Relaxed);
+            level_slot.store(level, Ordering::Relaxed);
             slot.store(value, Ordering::Release);
         }
         telemetry.callback_count.fetch_add(1, Ordering::Release);

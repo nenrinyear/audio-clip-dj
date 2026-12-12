@@ -17,6 +17,7 @@ pub struct Voice {
     pub position: usize,
     pub source_offset_frames: usize,
     pub paused: bool,
+    peak: f32,
     pub start: usize,
     pub end: usize,
     pub gain: f32,
@@ -49,6 +50,7 @@ impl Voice {
             position: range.start,
             source_offset_frames: 0,
             paused: false,
+            peak: 0.0,
             start: range.start,
             end: range.end,
             gain,
@@ -275,7 +277,7 @@ impl Mixer {
     }
     pub fn active_voices(
         &self,
-    ) -> impl Iterator<Item = (usize, usize, bool, bool, usize, bool)> + '_ {
+    ) -> impl Iterator<Item = (usize, usize, bool, bool, usize, bool, f32)> + '_ {
         self.voices.iter().flatten().map(|voice| {
             (
                 voice.id,
@@ -286,6 +288,7 @@ impl Mixer {
                     .source_offset_frames
                     .saturating_add(voice.position / 2),
                 voice.paused,
+                voice.peak,
             )
         })
     }
@@ -301,6 +304,9 @@ impl Mixer {
             self.generation = generation;
             self.armed = false;
             return;
+        }
+        for voice in self.voices.iter_mut().flatten() {
+            voice.peak = if voice.paused { 0.0 } else { voice.peak * 0.95 };
         }
         for frame in output.as_chunks_mut::<2>().0 {
             let mut left = 0.0_f64;
@@ -356,8 +362,13 @@ impl Mixer {
                             voice.clip.samples[voice.position + 1],
                         ]
                     };
-                    left += f64::from(sample_left) * gain;
-                    right += f64::from(sample_right) * gain;
+                    let voice_left = f64::from(sample_left) * gain;
+                    let voice_right = f64::from(sample_right) * gain;
+                    voice.peak = voice
+                        .peak
+                        .max(voice_left.abs().max(voice_right.abs()).min(1.0) as f32);
+                    left += voice_left;
+                    right += voice_right;
                     voice.position += 2;
                     voice.advance_fade();
                     if (!voice.looping && voice.position == voice.end)
@@ -461,7 +472,7 @@ mod tests {
         assert!(
             mixer
                 .active_voices()
-                .any(|(id, _, _, _, position, paused)| id == 1 && position == 1 && paused)
+                .any(|(id, _, _, _, position, paused, _)| id == 1 && position == 1 && paused)
         );
 
         mixer.stop_voice(Some(2), generation);

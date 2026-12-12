@@ -17,7 +17,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc,
     },
     thread::{self, JoinHandle},
@@ -35,6 +35,7 @@ pub struct MonitorStatus {
     pub elapsed_seconds: f64,
     pub token: u64,
     pub paused: bool,
+    pub peak: f32,
 }
 
 /// Audio sources are prepared away from the realtime callback.
@@ -57,6 +58,7 @@ pub struct AuditionRequest<'a> {
 struct StreamState {
     paused_token: Arc<AtomicU64>,
     elapsed_frames: Arc<AtomicU64>,
+    peak: Arc<AtomicU32>,
     signal: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
@@ -74,6 +76,7 @@ pub struct Monitor {
     active_token: Arc<AtomicU64>,
     paused_token: Arc<AtomicU64>,
     elapsed_frames: Arc<AtomicU64>,
+    peak: Arc<AtomicU32>,
     applied_rate: Arc<Mutex<Option<u32>>>,
 }
 
@@ -136,6 +139,7 @@ impl Monitor {
                 self.elapsed_frames.load(Ordering::Relaxed) as f64 / f64::from(rate)
             }),
             token,
+            peak: f32::from_bits(self.peak.load(Ordering::Relaxed)),
             paused: token != 0 && self.paused_token.load(Ordering::Relaxed) == token,
         }
     }
@@ -230,6 +234,8 @@ impl Monitor {
         let worker_active_token = self.active_token.clone();
         let paused_token = self.paused_token.clone();
         let elapsed_frames = self.elapsed_frames.clone();
+        let peak = self.peak.clone();
+        peak.store(0, Ordering::Relaxed);
         elapsed_frames.store(0, Ordering::Relaxed);
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = finished.clone();
@@ -238,6 +244,7 @@ impl Monitor {
             let state = StreamState {
                 paused_token,
                 elapsed_frames,
+                peak,
                 signal: worker_generation.clone(),
                 failed: worker_failed,
                 finished: worker_finished,
@@ -437,6 +444,7 @@ fn build<T: SizedSample + FromSample<f32>>(
     let StreamState {
         paused_token,
         elapsed_frames,
+        peak,
         signal,
         failed,
         finished,
@@ -450,15 +458,22 @@ fn build<T: SizedSample + FromSample<f32>>(
     let error_failed = failed.clone();
     let callback_finished = finished.clone();
     let mut position = 0usize;
+    let mut held_peak = 0.0_f32;
     device
         .build_output_stream(
             config,
             move |output: &mut [T], _| {
+                held_peak = if paused_token.load(Ordering::Relaxed) == token {
+                    0.0
+                } else {
+                    held_peak * 0.95
+                };
                 for frame in output.chunks_mut(channels) {
                     let enabled = signal.load(Ordering::Relaxed) == token
                         && paused_token.load(Ordering::Relaxed) != token;
                     let (left, right, ended, source_failed) =
                         source_value(&mut source, position, rate, enabled, gain);
+                    held_peak = held_peak.max(left.abs().max(right.abs()).min(1.0));
                     if enabled && !ended {
                         position = position.saturating_add(1);
                     }
@@ -480,6 +495,7 @@ fn build<T: SizedSample + FromSample<f32>>(
                 }
                 if signal.load(Ordering::Relaxed) == token {
                     elapsed_frames.store(position as u64, Ordering::Relaxed);
+                    peak.store(held_peak.to_bits(), Ordering::Relaxed);
                 }
             },
             move |_| {
