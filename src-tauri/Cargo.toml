@@ -1,6 +1,6 @@
 [package]
 name = "audio-clip-dj"
-version = "0.2.0"
+version = "0.3.0"
 description = "A soundboard for live events: BGM and sound-effect playback with per-pad pads, crossfade, and fail-safe stop-all"
 authors = ["nenrinyear"]
 edition = "2024"
