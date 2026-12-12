@@ -12,6 +12,8 @@ pub struct PlayingPad {
     pad: usize,
     name: String,
     remaining_seconds: f64,
+    position_seconds: f64,
+    paused: bool,
     looping: bool,
     bgm: bool,
 }
@@ -307,6 +309,8 @@ impl Performance {
                         pad: pad_index,
                         name: settings.name.clone(),
                         remaining_seconds: voice.remaining_seconds,
+                        position_seconds: voice.position_seconds,
+                        paused: voice.paused,
                         looping: voice.looping,
                         bgm: voice.bgm,
                     });
@@ -352,6 +356,16 @@ impl Performance {
             .and_then(Option::as_ref)
             .ok_or("パッドが準備されていません")?;
         self.engine.stop_voice(Some(*id), generation)
+    }
+    pub fn pause_pad(&self, page: usize, pad: usize, generation: u64) -> Result<(), String> {
+        let guard = self.pads.lock().map_err(|e| e.to_string())?;
+        let (id, _, _, _) = guard
+            .as_ref()
+            .and_then(|pages| pages.get(page))
+            .and_then(|page| page.pads.get(pad))
+            .and_then(Option::as_ref)
+            .ok_or("パッドが準備されていません")?;
+        self.engine.pause_voice(*id, generation)
     }
     pub fn stop(&self) {
         self.engine.stop();

@@ -32,6 +32,9 @@ pub struct MonitorStatus {
     pub failed: bool,
     pub playing: bool,
     pub applied_rate: Option<u32>,
+    pub elapsed_seconds: f64,
+    pub token: u64,
+    pub paused: bool,
 }
 
 /// Audio sources are prepared away from the realtime callback.
@@ -52,6 +55,8 @@ pub struct AuditionRequest<'a> {
 }
 
 struct StreamState {
+    paused_token: Arc<AtomicU64>,
+    elapsed_frames: Arc<AtomicU64>,
     signal: Arc<AtomicU64>,
     failed: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
@@ -67,6 +72,8 @@ pub struct Monitor {
     worker: Mutex<Option<JoinHandle<()>>>,
     failed: Arc<AtomicBool>,
     active_token: Arc<AtomicU64>,
+    paused_token: Arc<AtomicU64>,
+    elapsed_frames: Arc<AtomicU64>,
     applied_rate: Arc<Mutex<Option<u32>>>,
 }
 
@@ -119,11 +126,35 @@ impl Monitor {
     }
 
     pub fn status(&self) -> MonitorStatus {
+        let token = self.active_token.load(Ordering::SeqCst);
+        let applied_rate = *self.applied_rate.lock().unwrap_or_else(|e| e.into_inner());
         MonitorStatus {
             failed: self.failed.load(Ordering::SeqCst),
-            playing: self.active_token.load(Ordering::SeqCst) != 0,
-            applied_rate: *self.applied_rate.lock().unwrap_or_else(|e| e.into_inner()),
+            playing: token != 0 && self.generation.load(Ordering::SeqCst) == token,
+            applied_rate,
+            elapsed_seconds: applied_rate.map_or(0.0, |rate| {
+                self.elapsed_frames.load(Ordering::Relaxed) as f64 / f64::from(rate)
+            }),
+            token,
+            paused: token != 0 && self.paused_token.load(Ordering::Relaxed) == token,
         }
+    }
+
+    pub fn set_paused(&self, token: u64, paused: bool) -> Result<(), String> {
+        if token == 0
+            || self.active_token.load(Ordering::SeqCst) != token
+            || self.generation.load(Ordering::SeqCst) != token
+        {
+            return Err("試聴は終了しています".into());
+        }
+        if paused {
+            self.paused_token.store(token, Ordering::SeqCst);
+        } else {
+            let _ =
+                self.paused_token
+                    .compare_exchange(token, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     /// Play a one-second, low-level test tone on the monitor channel.
@@ -197,11 +228,16 @@ impl Monitor {
         let worker_failed = self.failed.clone();
         let worker_applied = self.applied_rate.clone();
         let worker_active_token = self.active_token.clone();
+        let paused_token = self.paused_token.clone();
+        let elapsed_frames = self.elapsed_frames.clone();
+        elapsed_frames.store(0, Ordering::Relaxed);
         let finished = Arc::new(AtomicBool::new(false));
         let worker_finished = finished.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         let worker = thread::spawn(move || {
             let state = StreamState {
+                paused_token,
+                elapsed_frames,
                 signal: worker_generation.clone(),
                 failed: worker_failed,
                 finished: worker_finished,
@@ -399,6 +435,8 @@ fn build<T: SizedSample + FromSample<f32>>(
     state: StreamState,
 ) -> Result<cpal::Stream, String> {
     let StreamState {
+        paused_token,
+        elapsed_frames,
         signal,
         failed,
         finished,
@@ -417,10 +455,13 @@ fn build<T: SizedSample + FromSample<f32>>(
             config,
             move |output: &mut [T], _| {
                 for frame in output.chunks_mut(channels) {
-                    let enabled = signal.load(Ordering::Relaxed) == token;
+                    let enabled = signal.load(Ordering::Relaxed) == token
+                        && paused_token.load(Ordering::Relaxed) != token;
                     let (left, right, ended, source_failed) =
                         source_value(&mut source, position, rate, enabled, gain);
-                    position = position.saturating_add(1);
+                    if enabled && !ended {
+                        position = position.saturating_add(1);
+                    }
                     if ended {
                         callback_finished.store(true, Ordering::Relaxed);
                     }
@@ -436,6 +477,9 @@ fn build<T: SizedSample + FromSample<f32>>(
                             right,
                         ));
                     }
+                }
+                if signal.load(Ordering::Relaxed) == token {
+                    elapsed_frames.store(position as u64, Ordering::Relaxed);
                 }
             },
             move |_| {

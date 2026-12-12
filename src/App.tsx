@@ -6,7 +6,7 @@ import { listen } from "@tauri-apps/api/event";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Waveform } from "./Waveform";
-import type { Pad, OutputDevice, PlaybackStatus, Project } from "./types";
+import type { Pad, OutputDevice, PlaybackStatus, Project, MonitorStatus } from "./types";
 import "./App.css";
 
 function App() {
@@ -54,7 +54,9 @@ function App() {
   const [monitorFirstChannel, setMonitorFirstChannel] = useState(() => Number(localStorage.getItem(`monitorChannel:${localStorage.getItem("monitorDeviceId") || ""}`) || "0"));
   const [monitorGain, setMonitorGain] = useState(() => Number(localStorage.getItem("monitorGain") ?? "0.5"));
   const [monitorAppliedRate, setMonitorAppliedRate] = useState<number | null>(null);
-  const [monitorStatus, setMonitorStatus] = useState<{ failed: boolean; playing: boolean; appliedRate: number | null } | null>(null);
+  const [monitorStatus, setMonitorStatus] = useState<MonitorStatus | null>(null);
+  const [previewCue, setPreviewCue] = useState<{ key: string; start: number } | null>(null);
+  const [retainOnStop, setRetainOnStop] = useState<Record<string, boolean>>({});
   const monitorOutput = outputs.find(device => device.id === monitorDeviceId);
   const monitorChannelCount = Math.max(0, ...(monitorOutput?.configurations.map(config => config.channels) || []));
   const [playback, setPlayback] = useState<PlaybackStatus | null>(null);
@@ -135,6 +137,7 @@ function App() {
     if (currentMode.current === "prepare") setPreparationStopped(true);
     setMode(current => current === "prepare" ? current : "stopped");
     setMonitorActive(false);
+    setPreviewCue(null);
     setPadErrors({});
     setPlayback(null);
   }
@@ -153,6 +156,7 @@ function App() {
   }, []);
   useEffect(() => {
     setCueEdits({});
+    setRetainOnStop({});
   }, [directory]);
 
   useEffect(() => setEditingNotes(false), [directory, pageIndex]);
@@ -408,13 +412,13 @@ function App() {
       } catch (error) {
         if (isCurrent() && stops === stopCount.current) setMessage(String(error));
       } finally {
-        if (isCurrent()) timer = window.setTimeout(poll, 150);
+        if (isCurrent()) timer = window.setTimeout(poll, rowLayout ? 100 : 150);
       }
     }
 
     void poll();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [performanceOpen]);
+  }, [performanceOpen, rowLayout]);
 
   async function run(action: () => Promise<void>) {
     setBusy(true); setMessage("");
@@ -523,7 +527,7 @@ function App() {
     };
   }
 
-  async function audition(pad: Pad | null | undefined, fromDraft: boolean) {
+  async function audition(pad: Pad | null | undefined, fromDraft: boolean, key?: string) {
     if (!pad?.asset || !directory) { setMessage("試聴する音源がありません。"); return; }
     if (!monitorDeviceId) {
       setMessage(fromDraft ? "試聴用機器を選択してください。" : "試聴には出力設定で試聴用機器を選んでください。");
@@ -550,6 +554,8 @@ function App() {
       });
       if (epoch !== auditionEpoch.current) return;
       setMonitorAppliedRate(rate);
+      setPreviewCue(key === undefined ? null : { key, start: pad.startSeconds });
+      setMonitorStatus(null);
       setMonitorActive(true);
       setMessage(fromDraft
         ? `「${pad.name}」を開始位置から試聴しています（適用 ${rate} Hz）。`
@@ -574,33 +580,54 @@ function App() {
   async function stopMonitor() {
     auditionEpoch.current += 1;
     setMonitorActive(false);
+    setPreviewCue(null);
     await invoke("stop_monitor").catch(error => setMessage(String(error)));
   }
 
   async function auditionPad(pageNumber: number, padNumber: number) {
     const pad = projectRef.current?.pages[pageNumber]?.pads[padNumber];
     const edit = cueEdits[`${pageNumber}-${padNumber}`];
-    await audition(pad && edit ? { ...pad, ...edit } : pad, false);
+    await audition(pad && edit ? { ...pad, ...edit } : pad, false, `${pageNumber}-${padNumber}`);
   }
 
   const [monitorActive, setMonitorActive] = useState(false);
+  async function setPreviewPaused(paused: boolean) {
+    if (!monitorStatus?.playing) return;
+    const { token } = monitorStatus;
+    try {
+      await invoke("set_monitor_paused", { token, paused });
+      setMonitorStatus(current => current?.token === token ? { ...current, paused } : current);
+    } catch (error) { setMessage(String(error)); }
+  }
+
+  async function pausePad(page: number, pad: number) {
+    const token = generation.current;
+    if (token !== null) await invoke("pause_pad", { page, pad, generation: token }).catch(error => setMessage(String(error)));
+  }
+
   useEffect(() => {
     if (!monitorActive) { setMonitorStatus(null); return; }
     let active = true;
-    const timer = window.setInterval(() => {
-      void invoke<{ failed: boolean; playing: boolean; appliedRate: number | null }>("monitor_status").then(status => {
+    let timer: number | undefined;
+    async function poll() {
+      try {
+        const status = await invoke<MonitorStatus>("monitor_status");
         if (!active) return;
         setMonitorStatus(status);
-        if (status.failed) {
+        if (status.failed || !status.playing) {
           setMonitorActive(false);
-          setMessage("試聴出力または音源の先読みに異常が発生しました。会場出力は継続中です。試聴先と音源を確認してください。");
-        } else if (!status.playing) {
-          setMonitorActive(false);
+          setPreviewCue(null);
+          if (status.failed) setMessage("試聴出力または音源の先読みに異常が発生しました。会場出力は継続中です。");
         }
-      }).catch(() => {});
-    }, 300);
-    return () => { active = false; window.clearInterval(timer); };
-  }, [monitorActive]);
+      } catch {
+        // A later poll can recover from a transient IPC failure.
+      } finally {
+        if (active) timer = window.setTimeout(poll, 100);
+      }
+    }
+    timer = window.setTimeout(poll, 100);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [monitorActive, previewCue]);
 
   async function chooseProject(create: boolean) {
     await run(async () => {
@@ -784,6 +811,8 @@ function App() {
     const key = `${pageIndex}-${index}`;
     const unlocked = live && adjusting?.page === pageIndex && adjusting.pad === index && inlineCueDraft !== null;
     const original = page?.pads[index];
+    const voice = mixer ? playback?.playing.find(item => item.page === pageIndex && item.pad === index) : undefined;
+    const preview = mixer && previewCue?.key === key && monitorStatus?.playing ? monitorStatus : null;
     const draft = live ? (unlocked ? inlineCueDraft : original && { ...original, ...cueEdits[key] })
       : selected === index ? draftRef.current : original;
     const locked = live && (!unlocked || adjustmentPending);
@@ -830,13 +859,25 @@ function App() {
           directory={directory}
           pad={draft}
           disabled={busy || locked}
+          mixer={mixer}
+          playhead={voice?.positionSeconds}
+          previewHead={preview && previewCue ? previewCue.start + preview.elapsedSeconds : undefined}
           onStart={startSeconds => update({ ...draft, startSeconds })}
         />
-        <div className="audition"><button disabled={busy || preparationStopped || !monitorDeviceId || monitorConflict} onClick={() => void audition(draft, !live)}>試聴</button>{(mixer || monitorActive) && <button disabled={busy || !monitorActive} onClick={() => void stopMonitor()}>試聴停止</button>}{monitorConflict && !mixer && <small className="conflict">試聴用チャンネルが会場と重なっています</small>}</div>
+        {(!mixer || !live) && <div className="audition">
+          <button disabled={busy || preparationStopped || !monitorDeviceId || monitorConflict || (preview !== null && !preview.paused)}
+            onClick={() => preview?.paused ? void setPreviewPaused(false) : void audition(draft, !live, key)}>{preview?.paused ? "試聴再開" : "試聴"}</button>
+          {mixer && <button disabled={!preview || preview.paused} onClick={() => void setPreviewPaused(true)}>一時停止</button>}
+          {(mixer || monitorActive) && <button disabled={busy || (mixer ? !preview : !monitorActive)} onClick={() => {
+            if (mixer && retainOnStop[key] && !preview?.paused) void setPreviewPaused(true);
+            else void stopMonitor();
+          }}>{preview?.paused ? "試聴リセット" : "試聴停止"}</button>}
+          {monitorConflict && !mixer && <small className="conflict">試聴用チャンネルが会場と重なっています</small>}
+        </div>}
         <label>開始（秒）<input type="number" min="0" step="0.1" value={draft.startSeconds} onChange={e => update({ ...draft, startSeconds: Number(e.target.value) })} /></label>
         <label>終了（秒・任意）<input type="number" min="0" step="0.1" value={draft.endSeconds ?? ""} onChange={e => update({ ...draft, endSeconds: e.target.value === "" ? null : Number(e.target.value) })} /></label>
-        <label>フェードイン（ms）<input type="number" min="0" value={draft.fadeInMs ?? (draft.kind === "bgm" ? draft.fadeMs : 0)} onChange={event => update({ ...draft, fadeInMs: Number(event.target.value) })} /></label>
-        <label>フェードアウト（ms）<input type="number" min="0" value={draft.fadeOutMs ?? draft.fadeMs} onChange={event => update({ ...draft, fadeOutMs: Number(event.target.value) })} /></label>
+        <label className="fade-field">フェードイン（ms）<input type="number" min="0" value={draft.fadeInMs ?? (draft.kind === "bgm" ? draft.fadeMs : 0)} onChange={event => update({ ...draft, fadeInMs: Number(event.target.value) })} /></label>
+        <label className="fade-field">フェードアウト（ms）<input type="number" min="0" value={draft.fadeOutMs ?? draft.fadeMs} onChange={event => update({ ...draft, fadeOutMs: Number(event.target.value) })} /></label>
         <label className="check"><input type="checkbox" disabled={live} checked={draft.enabled} onChange={e => update({ ...draft, enabled: e.target.checked })} />有効</label>
         {live ? <>
           <p className="save-state" role="status" title={cueEditError || undefined}>{unlocked ? (cueEditError || (adjustmentPending ? "音源を準備中…" : "次回の再生を編集中")) : "編集ロック中"}</p>
@@ -857,6 +898,7 @@ function App() {
         const active = mode === "rehearsal" || mode === "live";
         const key = `${pageIndex}-${i}`;
         const playing = playback?.playing.find(voice => voice.page === pageIndex && voice.pad === i);
+        const preview = mixer && previewCue?.key === key && monitorStatus?.playing ? monitorStatus : null;
         if (mixer && !pad && (mode !== "prepare" || i !== firstEmpty)) return null;
         const controls = <>
           <button className={`pad ${pad ? "filled" : ""} ${playing ? "playing" : ""}`} data-color={pad?.color ?? "neutral"}
@@ -892,13 +934,17 @@ function App() {
               });
             }}>
             <strong title={pad?.name}>{pad?.name ?? (mode === "prepare" ? "音源を追加" : "空き")}</strong>
-            {pad && <small>{pad.kind === "bgm" ? "BGM" : "効果音"}{pad.key && ` · ${pad.key}`}{playing && " · 再生中"}</small>}
+            {pad && <small>{pad.kind === "bgm" ? "BGM" : "効果音"}{pad.key && ` · ${pad.key}`}{playing && (playing.paused ? " · 一時停止" : " · 再生中")}</small>}
             {padErrors[key] && !mixer && <small className="pad-error">{padErrors[key]}</small>}
           </button>
           {active && pad && (mixer || pad.enabled) && <div className="cue-actions">
-            {(mixer || playing) && <small className="cue-status" title={padErrors[key]}>{padErrors[key] ? "再生エラー" : playing ? `${playing.looping ? "次のループまで" : "残り"} ${Math.ceil(playing.remainingSeconds)}秒` : cueEdits[key] ? `次回 ${cueEdits[key].startSeconds.toFixed(2)}秒から` : pad.enabled ? "待機中" : "無効"}</small>}
-            {(mixer || playing) && <button disabled={!playing} onClick={() => void stopPad(pageIndex, i)}>停止</button>}
-            <button disabled={!pad.enabled || !monitorDeviceId || busy} onClick={() => void auditionPad(pageIndex, i)}>試聴</button>
+            {(mixer || playing) && <small className="cue-status" title={padErrors[key]}>{padErrors[key] ? "再生エラー" : playing?.paused ? "一時停止中" : playing ? `${playing.looping ? "次のループまで" : "残り"} ${Math.ceil(playing.remainingSeconds)}秒` : cueEdits[key] ? `次回 ${cueEdits[key].startSeconds.toFixed(2)}秒から` : pad.enabled ? "待機中" : "無効"}</small>}
+            {mixer && <button disabled={!playing} onClick={() => playing?.paused ? void playPad(pageIndex, i) : void pausePad(pageIndex, i)}>{playing?.paused ? "再開" : "一時停止"}</button>}
+            {(mixer || playing) && <button disabled={!playing} onClick={() => {
+              if (mixer && retainOnStop[key] && !playing?.paused) void pausePad(pageIndex, i);
+              else void stopPad(pageIndex, i);
+            }}>{mixer && playing?.paused ? "リセット" : "停止"}</button>}
+            {!mixer && <button disabled={!pad.enabled || !monitorDeviceId || busy} onClick={() => void auditionPad(pageIndex, i)}>試聴</button>}
             <button disabled={!pad.enabled || busy || adjustmentPending || adjusting !== null}
               aria-haspopup={mixer ? undefined : "dialog"} onClick={() => {
               setCueEditError("");
@@ -907,9 +953,24 @@ function App() {
             }}>{adjusting?.page === pageIndex && adjusting.pad === i ? "編集中" : "編集"}</button>
             {!mixer && cueEdits[key] && <small>次回 {cueEdits[key].startSeconds.toFixed(2)}秒から</small>}
           </div>}
+          {mixer && active && pad && <div className="audition mixer-live-preview">
+            <button disabled={!pad.enabled || !monitorDeviceId || busy || (!!preview && !preview.paused)}
+              onClick={() => preview?.paused ? void setPreviewPaused(false) : void auditionPad(pageIndex, i)}>{preview?.paused ? "試聴再開" : "試聴"}</button>
+            <button disabled={!preview || preview.paused} onClick={() => void setPreviewPaused(true)}>一時停止</button>
+            <button disabled={!preview} onClick={() => {
+              if (retainOnStop[key] && !preview?.paused) void setPreviewPaused(true);
+              else void stopMonitor();
+            }}>{preview?.paused ? "試聴リセット" : "試聴停止"}</button>
+          </div>}
         </>;
         if (mixer) {
-          return <MixerStrip key={key} controls={controls} settings={clipEditor(i, true)} />;
+          const stopBehavior = pad && <label className="mixer-stop-option">停止時
+            <select value={retainOnStop[key] ? "resume" : "reset"} onChange={event => {
+              const retain = event.target.value === "resume";
+              setRetainOnStop(current => ({ ...current, [key]: retain }));
+            }}><option value="reset">開始位置に戻る</option><option value="resume">その位置を保持</option></select>
+          </label>;
+          return <MixerStrip key={key} controls={controls} settings={<>{stopBehavior}{clipEditor(i, true)}</>} />;
         }
         return <section className="cue" key={key}>{controls}</section>;
       });
@@ -938,7 +999,7 @@ function App() {
     }
   }
 
-  return <main className={project ? "console has-project" : "console"}>
+  return <main className={project ? `console has-project${rowLayout ? " row-mode" : ""}` : "console"}>
     <div className={mode === "prepare" ? undefined : "performance-header"}>
       <header className="console-header">
         <div className="console-title">

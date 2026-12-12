@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Pad } from "./types";
 
 type WaveformData = { durationSeconds: number; peaks: number[] };
-export function Waveform({ directory, pad, onStart, disabled, marker = "start" }: { directory: string; pad: Pad; onStart: (seconds: number) => void; disabled: boolean; marker?: "start" | "end" }) {
+export function Waveform({ directory, pad, onStart, disabled, marker = "start", mixer = false, playhead, previewHead }: { directory: string; pad: Pad; onStart: (seconds: number) => void; disabled: boolean; marker?: "start" | "end"; mixer?: boolean; playhead?: number; previewHead?: number }) {
   const [waveform, setWaveform] = useState<WaveformData | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  const [dragPosition, setDragPosition] = useState<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     let active = true;
@@ -24,7 +25,7 @@ export function Waveform({ directory, pad, onStart, disabled, marker = "start" }
     const { width, height } = canvas;
     ctx.clearRect(0, 0, width, height);
     ctx.fillStyle = "#101b27"; ctx.fillRect(0, 0, width, height);
-    const start = Math.min(1, pad.startSeconds / waveform.durationSeconds) * width;
+    const start = Math.min(1, (marker === "start" ? dragPosition ?? pad.startSeconds : pad.startSeconds) / waveform.durationSeconds) * width;
     const end = Math.min(1, (pad.endSeconds ?? waveform.durationSeconds) / waveform.durationSeconds) * width;
     ctx.fillStyle = "#203d4a"; ctx.fillRect(start, 0, Math.max(0, end - start), height);
     ctx.strokeStyle = "#80bfb8"; ctx.lineWidth = 1;
@@ -35,28 +36,49 @@ export function Waveform({ directory, pad, onStart, disabled, marker = "start" }
       ctx.moveTo(x, height / 2 - amplitude); ctx.lineTo(x, height / 2 + amplitude);
     });
     ctx.stroke();
-    ctx.fillStyle = "#f6cd77"; ctx.fillRect(start, 0, 2, height);
+    if (!mixer) { ctx.fillStyle = "#f6cd77"; ctx.fillRect(start, 0, 2, height); }
     if (pad.endSeconds !== null) {
       ctx.fillStyle = "#fac0cf"; ctx.fillRect(Math.min(end, width - 2), 0, 2, height);
     }
-  }, [waveform, pad.startSeconds, pad.endSeconds]);
-  return <div className="waveform">
-    <span>{marker === "start" ? "開始" : "終了"}位置を波形で選択</span>
+  }, [waveform, pad.startSeconds, pad.endSeconds, dragPosition, marker, mixer]);
+
+  function positionAt(event: PointerEvent<HTMLCanvasElement>) {
+    if (!waveform) return null;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (!rect.width) return null;
+    const fraction = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+    const seconds = Math.round(fraction * waveform.durationSeconds * 1000) / 1000;
+    if (marker === "end") return Math.max(pad.startSeconds + 0.001, Math.min(seconds, waveform.durationSeconds));
+    const end = Math.min(waveform.durationSeconds, pad.endSeconds ?? waveform.durationSeconds);
+    return Math.min(seconds, Math.max(0, end - 0.001));
+  }
+
+  const percent = (seconds: number) => `${Math.max(0, Math.min(100, seconds / (waveform?.durationSeconds || 1) * 100))}%`;
+  return <div className={mixer ? "waveform mixer-waveform" : "waveform"}>
+    <span>{mixer ? "△ 開始位置" : `${marker === "start" ? "開始" : "終了"}位置を波形で選択`}</span>
     <div className="waveform-surface">
       <canvas ref={canvasRef} width={600} height={110} aria-label="音声波形。再生位置は数値入力でも変更できます"
-        style={{ visibility: waveform ? "visible" : "hidden" }} onClick={event => {
-    if (disabled || !waveform) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    const position = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    if (marker === "end") {
-      const seconds = Math.round(position * waveform.durationSeconds * 1000) / 1000;
-      if (seconds > pad.startSeconds) onStart(Math.min(seconds, waveform.durationSeconds));
-      return;
-    }
-    const limit = Math.min(waveform.durationSeconds, pad.endSeconds ?? waveform.durationSeconds);
-    const seconds = Math.min(position * waveform.durationSeconds, Math.max(0, limit - 0.001));
-    onStart(Math.round(seconds * 1000) / 1000);
-      }} />
+        style={{ visibility: waveform ? "visible" : "hidden" }}
+        onPointerDown={event => {
+          if (disabled || !waveform || event.button !== 0 || !event.isPrimary) return;
+          event.currentTarget.setPointerCapture(event.pointerId);
+          setDragPosition(positionAt(event));
+        }}
+        onPointerMove={event => {
+          if (!disabled && event.currentTarget.hasPointerCapture(event.pointerId)) setDragPosition(positionAt(event));
+        }}
+        onPointerUp={event => {
+          if (!event.currentTarget.hasPointerCapture(event.pointerId)) return;
+          const seconds = positionAt(event);
+          setDragPosition(null);
+          if (!disabled && seconds !== null && (marker !== "end" || seconds > pad.startSeconds)) onStart(seconds);
+        }}
+        onLostPointerCapture={() => setDragPosition(null)} />
+      {mixer && waveform && <>
+        <span className="waveform-start" aria-hidden="true" style={{ left: percent(dragPosition ?? pad.startSeconds) }} />
+        {playhead !== undefined && <span className="waveform-playhead" title="会場再生位置" style={{ left: percent(playhead) }} />}
+        {previewHead !== undefined && <span className="waveform-playhead preview" title="試聴位置" style={{ left: percent(previewHead) }} />}
+      </>}
       {!waveform && <div className="waveform-placeholder" role="status" title={error || undefined}>
         {error ? <button type="button" disabled={disabled} onClick={() => { setError(""); setRetry(value => value + 1); }}>波形を再試行</button> : "読み込み中…"}
       </div>}

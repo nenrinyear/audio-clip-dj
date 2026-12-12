@@ -1,8 +1,12 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 export function ClipMixer({ children, count }: { children: ReactNode; count: number }) {
   const track = useRef<HTMLDivElement>(null);
   const cards = useRef<HTMLDivElement>(null);
+  const [cardWidth, setCardWidth] = useState(() => {
+    const saved = Number(localStorage.getItem("mixer-card-width"));
+    return saved >= 240 && saved <= 420 ? saved : 256;
+  });
   const [zoom, setZoom] = useState<number | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0, fit: 1, heightLimit: 1 });
   const scale = zoom === null ? size.fit : Math.min(zoom, size.heightLimit);
@@ -34,8 +38,8 @@ export function ClipMixer({ children, count }: { children: ReactNode; count: num
     if (!viewport) return;
     const wheel = (event: WheelEvent) => {
       if (event.ctrlKey || !event.deltaY || Math.abs(event.deltaX) >= Math.abs(event.deltaY)) return;
-      if (viewport.scrollWidth <= viewport.clientWidth) return;
       event.preventDefault();
+      if (viewport.scrollWidth <= viewport.clientWidth) return;
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.clientWidth : 1;
       viewport.scrollLeft += event.deltaY * unit;
     };
@@ -46,13 +50,20 @@ export function ClipMixer({ children, count }: { children: ReactNode; count: num
   return <section className="clip-mixer" aria-label="横1列ミキサー">
     <div className="mixer-toolbar actions">
       <button type="button" aria-pressed={zoom === null} onClick={() => setZoom(null)}>全体表示</button>
-      <label className="master">表示倍率 {Math.round(scale * 100)}%
-        <input type="range" min="10" max={Math.max(10, Math.round(size.heightLimit * 100))} value={Math.round(scale * 100)} onChange={event => setZoom(Number(event.target.value) / 100)} />
+      <label className="master mixer-slider">表示倍率 <output>{Math.round(scale * 100)}%</output>
+        <input type="range" aria-label="表示倍率" min="10" max={Math.max(10, Math.round(size.heightLimit * 100))} value={Math.round(scale * 100)} onChange={event => setZoom(Number(event.target.value) / 100)} />
+      </label>
+      <label className="master mixer-slider">カード幅 <output>{cardWidth}px</output>
+        <input type="range" aria-label="カード幅" min="240" max="420" step="4" value={cardWidth} onChange={event => {
+          const width = Number(event.target.value);
+          setCardWidth(width);
+          localStorage.setItem("mixer-card-width", String(width));
+        }} />
       </label>
     </div>
     <div className="mixer-viewport" ref={track} tabIndex={0} aria-label="クリップ列">
       <div className="mixer-sized" style={{ width: Math.ceil(size.width * scale), height: Math.ceil(size.height * scale) }}>
-        <div className="mixer-cards" ref={cards} style={{ transform: `scale(${scale})` }}>{children}</div>
+        <div className="mixer-cards" ref={cards} style={{ transform: `scale(${scale})`, "--mixer-card-width": `${cardWidth}px` } as CSSProperties}>{children}</div>
       </div>
     </div>
   </section>;

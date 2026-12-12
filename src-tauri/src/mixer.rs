@@ -15,6 +15,8 @@ pub struct Voice {
     pub stream: Option<Arc<Mutex<StreamReader>>>,
     pub id: usize,
     pub position: usize,
+    pub source_offset_frames: usize,
+    pub paused: bool,
     pub start: usize,
     pub end: usize,
     pub gain: f32,
@@ -45,6 +47,8 @@ impl Voice {
             stream: None,
             id,
             position: range.start,
+            source_offset_frames: 0,
+            paused: false,
             start: range.start,
             end: range.end,
             gain,
@@ -129,6 +133,10 @@ impl Mixer {
             return Err("invalid clip");
         }
         if let Some(current) = self.voices.iter_mut().flatten().find(|v| v.id == voice.id) {
+            if current.paused && current.target != 0.0 {
+                current.paused = false;
+                return Ok(());
+            }
             if !voice.bgm && voice.restart_on_repeat {
                 if let Some(frames) = voice.fade_in_frames.filter(|&frames| frames > 0) {
                     voice.level = 0.0;
@@ -144,7 +152,7 @@ impl Mixer {
                 .voices
                 .iter()
                 .flatten()
-                .any(|v| v.bgm && v.fade_elapsed < v.fade_length)
+                .any(|v| v.bgm && !v.paused && v.fade_elapsed < v.fade_length)
         {
             return Err("BGM transition in progress");
         }
@@ -160,7 +168,12 @@ impl Mixer {
             current_bgm
                 .and_then(|i| self.voices[i].as_ref())
                 .map_or(0, |current| {
-                    if voice.fade_at_end || voice.fade_in_frames.is_some() || current.fade_at_end {
+                    if current.paused {
+                        0
+                    } else if voice.fade_at_end
+                        || voice.fade_in_frames.is_some()
+                        || current.fade_at_end
+                    {
                         current.fade_frames
                     } else {
                         voice.fade_frames
@@ -214,11 +227,24 @@ impl Mixer {
             else {
                 continue;
             };
-            if voice.fade_frames == 0 {
+            if voice.paused || voice.fade_frames == 0 {
                 *slot = None;
             } else if voice.target != 0.0 {
                 voice.fade_to(0.0, voice.fade_frames);
             }
+        }
+    }
+    pub fn pause_voice(&mut self, id: usize, generation: u64) {
+        if self.armed
+            && generation == self.generation
+            && generation == self.stop.generation()
+            && let Some(voice) = self
+                .voices
+                .iter_mut()
+                .flatten()
+                .find(|voice| voice.id == id && voice.target != 0.0)
+        {
+            voice.paused = true;
         }
     }
     pub fn resume(&mut self, generation: u64) -> Result<(), &'static str> {
@@ -247,13 +273,19 @@ impl Mixer {
         self.effect_gain = effect;
         Ok(())
     }
-    pub fn active_voices(&self) -> impl Iterator<Item = (usize, usize, bool, bool)> + '_ {
+    pub fn active_voices(
+        &self,
+    ) -> impl Iterator<Item = (usize, usize, bool, bool, usize, bool)> + '_ {
         self.voices.iter().flatten().map(|voice| {
             (
                 voice.id,
                 (voice.end - voice.position) / 2,
                 voice.looping,
                 voice.bgm,
+                voice
+                    .source_offset_frames
+                    .saturating_add(voice.position / 2),
+                voice.paused,
             )
         })
     }
@@ -275,6 +307,9 @@ impl Mixer {
             let mut right = 0.0_f64;
             for slot in &mut self.voices {
                 if let Some(voice) = slot {
+                    if voice.paused {
+                        continue;
+                    }
                     if voice.level == 0.0 && voice.target == 0.0 {
                         *slot = None;
                         continue;
@@ -406,6 +441,41 @@ mod tests {
             mixer.active_voices().map(|(id, ..)| id).collect::<Vec<_>>(),
             vec![1]
         );
+    }
+
+    #[test]
+    fn paused_voice_keeps_position_and_all_stop_discards_it() {
+        let stop = StopSignal::default();
+        let mut mixer = Mixer::new(2, stop.clone());
+        let generation = stop.generation();
+        mixer.resume(generation).unwrap();
+        mixer.play(voice(1, false, false, 0), generation).unwrap();
+        let mut frame = [0.0; 2];
+        mixer.render(&mut frame);
+        assert_eq!(frame, [0.5, -0.5]);
+
+        mixer.pause_voice(1, generation);
+        mixer.play(voice(2, false, false, 0), generation).unwrap();
+        mixer.render(&mut frame);
+        assert_eq!(frame, [0.5, -0.5]);
+        assert!(
+            mixer
+                .active_voices()
+                .any(|(id, _, _, _, position, paused)| id == 1 && position == 1 && paused)
+        );
+
+        mixer.stop_voice(Some(2), generation);
+        mixer.play(voice(1, false, false, 0), generation).unwrap();
+        mixer.render(&mut frame);
+        assert_eq!(frame, [0.25, -0.25]);
+
+        mixer.play(voice(1, false, false, 0), generation).unwrap();
+        mixer.pause_voice(1, generation);
+        stop.stop();
+        assert!(mixer.play(voice(1, false, false, 0), generation).is_err());
+        mixer.render(&mut frame);
+        assert_eq!(frame, [0.0; 2]);
+        assert_eq!(mixer.active_voices().count(), 0);
     }
 
     #[test]

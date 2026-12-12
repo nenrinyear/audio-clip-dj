@@ -29,6 +29,7 @@ const MAX_PREPARED_SAMPLES: usize = 64 * 1024 * 1024;
 
 struct Telemetry {
     voices: [AtomicU64; VOICES],
+    positions: [AtomicU64; VOICES],
     peak: AtomicU32,
     callback_frames: AtomicU32,
     callback_count: AtomicU64,
@@ -40,6 +41,7 @@ impl Default for Telemetry {
     fn default() -> Self {
         Self {
             voices: std::array::from_fn(|_| AtomicU64::new(0)),
+            positions: std::array::from_fn(|_| AtomicU64::new(0)),
             peak: AtomicU32::new(0),
             callback_frames: AtomicU32::new(0),
             callback_count: AtomicU64::new(0),
@@ -54,6 +56,8 @@ impl Default for Telemetry {
 pub struct VoiceStatus {
     pub id: usize,
     pub remaining_seconds: f64,
+    pub position_seconds: f64,
+    pub paused: bool,
     pub looping: bool,
     pub bgm: bool,
 }
@@ -72,6 +76,7 @@ enum Command {
     Resume(u64),
     Play(Voice, u64),
     StopVoice(Option<usize>, u64),
+    PauseVoice(usize, u64),
 }
 struct PreparedClip {
     clip: Clip,
@@ -529,6 +534,10 @@ impl Engine {
         voice.fade_in_frames = pad.fade_in_ms.map(frames);
         voice.fade_at_end = pad.fade_out_ms.is_some();
         voice.stream = prepared.stream.clone();
+        if voice.stream.is_some() {
+            voice.source_offset_frames =
+                (pad.start_seconds * f64::from(session.rate)).floor() as usize;
+        }
         voice.restart_on_repeat = matches!(pad.repeat, RepeatAction::Restart);
         session
             .commands
@@ -545,6 +554,17 @@ impl Engine {
             .commands
             .push(Command::StopVoice(id, generation))
             .map_err(|_| "操作が混み合っています".into())
+    }
+    pub fn pause_voice(&self, id: usize, generation: u64) -> Result<(), String> {
+        let mut guard = self.session.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_mut().ok_or("出力が開始されていません")?;
+        if session.stop.generation() != generation {
+            return Err("停止後の操作です".into());
+        }
+        session
+            .commands
+            .push(Command::PauseVoice(id, generation))
+            .map_err(|_| "操作が混み合っています".to_string())
     }
     pub fn set_master(&self, gain: f32) -> Result<(), String> {
         if !gain.is_finite() || !(0.0..=1.0).contains(&gain) {
@@ -579,14 +599,21 @@ impl Engine {
             .telemetry
             .voices
             .iter()
-            .filter_map(|slot| {
-                let value = slot.load(Ordering::Relaxed);
+            .zip(&session.telemetry.positions)
+            .filter_map(|(slot, position)| {
+                let value = slot.load(Ordering::Acquire);
                 if value == 0 {
+                    return None;
+                }
+                let position = position.load(Ordering::Relaxed);
+                if position >> 32 != value >> 32 {
                     return None;
                 }
                 Some(VoiceStatus {
                     id: ((value >> 32) - 1) as usize,
-                    remaining_seconds: (value as u32 & 0x3fff_ffff) as f64 / session.rate as f64,
+                    remaining_seconds: (value as u32 & 0x1fff_ffff) as f64 / session.rate as f64,
+                    position_seconds: f64::from(position as u32) / f64::from(session.rate),
+                    paused: value & (1 << 29) != 0,
                     looping: value & (1 << 31) != 0,
                     bgm: value & (1 << 30) != 0,
                 })
@@ -858,6 +885,7 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
                     }
                 }
                 Command::StopVoice(id, generation) => mixer.stop_voice(id, generation),
+                Command::PauseVoice(id, generation) => mixer.pause_voice(id, generation),
             }
         }
         let _ = mixer.set_master(f32::from_bits(telemetry.master.load(Ordering::Relaxed)));
@@ -901,14 +929,23 @@ fn output_renderer<T: SizedSample + FromSample<f32>>(
             .store((output.len() / channels) as u32, Ordering::Relaxed);
         telemetry.peak.store(peak.to_bits(), Ordering::Relaxed);
         let mut voices = mixer.active_voices();
-        for slot in &telemetry.voices {
-            let value = voices.next().map_or(0, |(id, remaining, looping, bgm)| {
-                (((id as u64) + 1) << 32)
-                    | (remaining.min(0x3fff_ffff) as u64)
-                    | ((looping as u64) << 31)
-                    | ((bgm as u64) << 30)
-            });
-            slot.store(value, Ordering::Relaxed);
+        for (slot, position_slot) in telemetry.voices.iter().zip(&telemetry.positions) {
+            let (value, position) =
+                voices
+                    .next()
+                    .map_or((0, 0), |(id, remaining, looping, bgm, position, paused)| {
+                        let identity = ((id as u64) + 1) << 32;
+                        (
+                            identity
+                                | remaining.min(0x1fff_ffff) as u64
+                                | ((looping as u64) << 31)
+                                | ((bgm as u64) << 30)
+                                | ((paused as u64) << 29),
+                            identity | position.min(u32::MAX as usize) as u64,
+                        )
+                    });
+            position_slot.store(position, Ordering::Relaxed);
+            slot.store(value, Ordering::Release);
         }
         telemetry.callback_count.fetch_add(1, Ordering::Release);
     }

@@ -229,3 +229,27 @@ input, textarea, [contenteditable=true] { user-select: text; }
 .waveform-placeholder { position: absolute; inset: 0; display: grid; place-items: center; background: #101b27; border: 1px solid #435166; border-radius: 5px; }
 .waveform-detail { display: block; min-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mixer-strip .save-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+html, body, #root { overscroll-behavior: none; }
+body:has(.console.row-mode) { overflow: hidden; }
+.mixer-viewport { overscroll-behavior: none; }
+.mixer-slider output { width: 6ch; text-align: end; font-variant-numeric: tabular-nums; font-family: ui-monospace, monospace; }
+.mixer-strip { width: var(--mixer-card-width, 256px); flex: 0 0 var(--mixer-card-width, 256px); }
+.mixer-strip .cue-actions { display: flex; gap: 4px; }
+.mixer-strip .cue-actions .cue-status { flex-basis: 100%; }
+.mixer-strip .cue-actions button, .mixer-strip .audition button { flex: 1 1 0; min-width: 0; padding-inline: 4px; white-space: nowrap; }
+.mixer-strip .form > label, .mixer-strip .form > label > :is(input, select) { min-inline-size: 0; max-inline-size: 100%; }
+.mixer-strip .form > label:not(.check) { white-space: normal; }
+.mixer-strip .mixer-stop-option { display: flex; align-items: center; gap: 8px; }
+.mixer-stop-option select { flex: 1; }
+.waveform-surface canvas { touch-action: none; }
+.mixer-waveform .waveform-surface { overflow: hidden; }
+.waveform-start, .waveform-playhead { position: absolute; pointer-events: none; }
+.waveform-start { top: 0; transform: translateX(-50%); width: 0; height: 0; border: 6px solid transparent; border-top-color: #f6cd77; }
+.waveform-playhead { top: 0; bottom: 0; width: 2px; background: #f5f5f5; transition: left 100ms linear; }
+.waveform-playhead.preview { background: #6cdbfc; }
+.mixer-strip .form { display: flex; flex-wrap: wrap; align-items: flex-start; }
+.mixer-strip .form > label { flex: 1 1 calc(50% - 4px); max-inline-size: calc(50% - 4px); }
+.mixer-strip .form > :is(.waveform, .audition, .save-state, .actions) { flex: 0 0 100%; min-width: 0; }
+.mixer-strip .form > label.fade-field { grid-template-rows: 36px 30px; }
+.mixer-strip .mixer-live-preview { flex-wrap: nowrap; }

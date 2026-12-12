@@ -249,6 +249,15 @@ fn stop_monitor(state: tauri::State<'_, monitor::Monitor>) {
 }
 
 #[tauri::command]
+fn set_monitor_paused(
+    token: u64,
+    paused: bool,
+    state: tauri::State<'_, monitor::Monitor>,
+) -> Result<(), String> {
+    state.set_paused(token, paused)
+}
+
+#[tauri::command]
 fn monitor_status(state: tauri::State<'_, monitor::Monitor>) -> monitor::MonitorStatus {
     state.status()
 }
@@ -355,6 +364,15 @@ fn stop_pad(
     state: tauri::State<'_, performance::Performance>,
 ) -> Result<(), String> {
     state.stop_pad(page, pad, generation)
+}
+#[tauri::command]
+fn pause_pad(
+    page: usize,
+    pad: usize,
+    generation: u64,
+    state: tauri::State<'_, performance::Performance>,
+) -> Result<(), String> {
+    state.pause_pad(page, pad, generation)
 }
 #[tauri::command]
 fn stop_bgm(
@@ -481,6 +499,7 @@ pub fn run() {
             monitor_generation,
             stop_monitor,
             monitor_status,
+            set_monitor_paused,
             prepare_performance,
             check_live_readiness,
             resume_performance,
@@ -489,6 +508,7 @@ pub fn run() {
             prepare_cue_edit,
             stop_bgm,
             stop_pad,
+            pause_pad,
             stop_all,
             close_performance,
             output_failed,
