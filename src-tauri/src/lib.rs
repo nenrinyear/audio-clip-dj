@@ -126,6 +126,16 @@ async fn load_waveform(directory: String, asset: String) -> Result<waveform::Wav
 }
 
 #[tauri::command]
+async fn close_preferences(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("settings") {
+        window
+            .close()
+            .map_err(|error| format!("環境設定を閉じられません: {error}"))?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn list_outputs() -> Result<Vec<devices::OutputDevice>, String> {
     tauri::async_runtime::spawn_blocking(devices::outputs)
         .await
@@ -461,6 +471,7 @@ pub fn run() {
             save_project,
             import_audio,
             load_waveform,
+            close_preferences,
             list_outputs,
             start_output_test,
             activate_output_test,

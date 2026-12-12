@@ -40,6 +40,9 @@ pub struct CueEdit {
     end_seconds: Option<f64>,
     fade_in_ms: Option<u32>,
     fade_out_ms: Option<u32>,
+    gain: f32,
+    looping: bool,
+    repeat: crate::project::RepeatAction,
 }
 
 struct PreparedPage {
@@ -208,6 +211,9 @@ impl Performance {
         generation: u64,
         edit: CueEdit,
     ) -> Result<(), String> {
+        if !edit.gain.is_finite() || !(0.0..=1.0).contains(&edit.gain) {
+            return Err("音量が不正です".into());
+        }
         if !edit.start_seconds.is_finite()
             || edit.start_seconds < 0.0
             || edit
@@ -231,9 +237,14 @@ impl Performance {
         changed.end_seconds = edit.end_seconds;
         changed.fade_in_ms = edit.fade_in_ms;
         changed.fade_out_ms = edit.fade_out_ms;
+        changed.gain = edit.gain;
+        changed.looping = edit.looping;
+        changed.repeat = edit.repeat;
 
         let same_range = |pad: &Pad| {
-            pad.start_seconds == changed.start_seconds && pad.end_seconds == changed.end_seconds
+            pad.start_seconds == changed.start_seconds
+                && pad.end_seconds == changed.end_seconds
+                && pad.looping == changed.looping
         };
         let prepared = if same_range(settings) {
             *id

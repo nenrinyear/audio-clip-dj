@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Waveform } from "./Waveform";
 import type { Pad } from "./types";
 
-export type CueEdit = Pick<Pad, "startSeconds" | "endSeconds" | "fadeInMs" | "fadeOutMs">;
+export type CueEdit = Pick<Pad, "startSeconds" | "endSeconds" | "fadeInMs" | "fadeOutMs" | "gain" | "looping" | "repeat">;
 
 type Props = {
   directory: string;
@@ -32,8 +32,8 @@ export function CueEditor({ directory, pad, pending, error, onApply, onClose, on
     <form onSubmit={event => {
       event.preventDefault();
       if (!pending && validRange) {
-        const { startSeconds, endSeconds, fadeInMs, fadeOutMs } = edit;
-        onApply({ startSeconds, endSeconds, fadeInMs, fadeOutMs });
+        const { startSeconds, endSeconds, fadeInMs, fadeOutMs, gain, looping, repeat } = edit;
+        onApply({ startSeconds, endSeconds, fadeInMs, fadeOutMs, gain, looping, repeat });
       }
     }}>
       <header>

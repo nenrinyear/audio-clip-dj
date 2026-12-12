@@ -228,3 +228,4 @@ input, textarea, [contenteditable=true] { user-select: text; }
 .waveform-surface canvas { display: block; }
 .waveform-placeholder { position: absolute; inset: 0; display: grid; place-items: center; background: #101b27; border: 1px solid #435166; border-radius: 5px; }
 .waveform-detail { display: block; min-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mixer-strip .save-state { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
