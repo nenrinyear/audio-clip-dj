@@ -149,3 +149,56 @@ input, textarea, [contenteditable=true] { user-select: text; }
 @media (max-width: 960px) {
   .clip-editor .form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+.console.has-project {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  padding-block: 12px;
+}
+.console.has-project > :not(.clip-mixer, .pad-workspace) { flex: none; }
+.console.has-project .toolbar { margin-block: 8px; }
+.console.has-project .scene-tools .actions { gap: 8px; }
+.console.has-project .scene-notes { margin: 8px 0 0; max-height: 4em; overflow: hidden; }
+.console.has-project .message { margin: 8px 0; padding: 6px 12px; max-height: 4em; overflow: hidden; }
+.console.has-project .notes-editor { margin: 0 0 8px; grid-template-columns: 1fr auto; align-items: end; }
+.pad-workspace, .clip-mixer {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+.pad-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.pad-workspace.with-editor { grid-template-columns: minmax(0, 1fr) minmax(280px, 33%); }
+.pad-scroll { min-height: 0; overflow: auto; padding: 4px; }
+.pad-editor {
+  overflow: hidden;
+  min-height: 0;
+  max-height: none;
+  padding: 12px;
+  background: var(--console-panel);
+  border-color: var(--console-border);
+}
+.pad-editor-content { width: 410px; }
+.pad-editor h2 { margin-block: 0 8px; }
+.clip-mixer { display: flex; flex-direction: column; gap: 4px; }
+.mixer-toolbar { flex: none; }
+.mixer-viewport { flex: 1; min-height: 0; overflow: hidden; overflow-x: auto; padding: 2px; }
+.mixer-cards { display: flex; width: max-content; align-items: stretch; gap: 8px; }
+.mixer-strip {
+  width: 200px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  background: var(--console-panel);
+  border: 1px solid var(--console-border);
+  border-radius: 6px;
+}
+.mixer-strip .pad { min-height: 48px; width: 100%; }
+:is(.pad-editor, .mixer-strip) .form { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px 8px; margin: 0; }
+:is(.pad-editor, .mixer-strip) .form > :is(.waveform, .audition, .save-state, .actions) { grid-column: 1 / -1; }
+:is(.pad-editor, .mixer-strip) .form > .waveform canvas { height: 40px; }
+:is(.pad-editor, .mixer-strip) .form input:not([type=checkbox]), :is(.pad-editor, .mixer-strip) select { padding: 3px 5px; min-width: 0; }
+.console :is(.pad-editor, .mixer-strip) button:not(.pad) { min-height: 30px; padding: 3px 8px; font-size: 13px; }
+:is(.pad-editor, .mixer-strip) .save-state { margin: 0; }
