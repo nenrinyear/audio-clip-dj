@@ -211,3 +211,20 @@ input, textarea, [contenteditable=true] { user-select: text; }
 .cue-editor .waveform canvas { height: clamp(72px, 16vh, 128px); }
 .cue-editor-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .cue-editor-grid label { margin: 0; }
+
+/* Measure the unscaled cards. Only the wrapper participates in scroll sizing. */
+.mixer-sized { position: relative; overflow: clip; }
+.mixer-cards { position: absolute; inset: 0 auto auto 0; transform-origin: top left; }
+.mixer-strip .pad { height: 60px; min-height: 60px; justify-content: center; }
+.mixer-strip .pad > :is(strong, small) { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.mixer-strip label { line-height: 18px; min-width: 0; }
+.mixer-strip .form > label:not(.check) { grid-template-rows: 18px 30px; gap: 3px; }
+.mixer-strip .form > label > :is(input, select):not([type=checkbox]) { height: 30px; }
+.mixer-strip .form > label:not(.check) { white-space: nowrap; }
+.mixer-strip .form > .actions, .mixer-strip .form > .audition { flex-wrap: nowrap; }
+.mixer-strip .cue-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.mixer-strip .cue-status { grid-column: 1 / -1; min-height: 20px; }
+.waveform-surface { position: relative; min-width: 0; }
+.waveform-surface canvas { display: block; }
+.waveform-placeholder { position: absolute; inset: 0; display: grid; place-items: center; background: #101b27; border: 1px solid #435166; border-radius: 5px; }
+.waveform-detail { display: block; min-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -4,19 +4,23 @@ export function ClipMixer({ children, count }: { children: ReactNode; count: num
   const track = useRef<HTMLDivElement>(null);
   const cards = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState<number | null>(null);
-  const [fit, setFit] = useState(1);
-  const [heightLimit, setHeightLimit] = useState(1);
-  const scale = zoom === null ? fit : Math.min(zoom, heightLimit);
+  const [size, setSize] = useState({ width: 0, height: 0, fit: 1, heightLimit: 1 });
+  const scale = zoom === null ? size.fit : Math.min(zoom, size.heightLimit);
 
   useEffect(() => {
     const viewport = track.current;
     const content = cards.current;
     if (!viewport || !content) return;
     const measure = () => {
-      const heightScale = (viewport.offsetHeight - 20) / Math.max(1, content.offsetHeight);
-      const widthScale = (viewport.clientWidth - 4) / Math.max(1, content.offsetWidth);
-      setHeightLimit(Math.max(0.01, Math.min(1.5, heightScale)));
-      setFit(Math.max(0.01, Math.min(1, widthScale, heightScale)));
+      const width = content.offsetWidth;
+      const height = content.offsetHeight;
+      const availableHeight = viewport.offsetHeight - 22;
+      const availableWidth = viewport.clientWidth - 4;
+      if (availableHeight < 40 || availableWidth < 40 || !width || !height) return;
+      const heightLimit = Math.max(0.1, Math.min(1.5, availableHeight / height));
+      const fit = Math.max(0.1, Math.min(1, availableWidth / width, heightLimit));
+      setSize(previous => previous.width === width && previous.height === height &&
+        previous.fit === fit && previous.heightLimit === heightLimit ? previous : { width, height, fit, heightLimit });
     };
     const observer = new ResizeObserver(measure);
     observer.observe(viewport);
@@ -43,11 +47,13 @@ export function ClipMixer({ children, count }: { children: ReactNode; count: num
     <div className="mixer-toolbar actions">
       <button type="button" aria-pressed={zoom === null} onClick={() => setZoom(null)}>全体表示</button>
       <label className="master">表示倍率 {Math.round(scale * 100)}%
-        <input type="range" min="1" max={Math.max(1, Math.round(heightLimit * 100))} value={Math.round(scale * 100)} onChange={event => setZoom(Number(event.target.value) / 100)} />
+        <input type="range" min="10" max={Math.max(10, Math.round(size.heightLimit * 100))} value={Math.round(scale * 100)} onChange={event => setZoom(Number(event.target.value) / 100)} />
       </label>
     </div>
     <div className="mixer-viewport" ref={track} tabIndex={0} aria-label="クリップ列">
-      <div className="mixer-cards" ref={cards} style={{ zoom: scale }}>{children}</div>
+      <div className="mixer-sized" style={{ width: Math.ceil(size.width * scale), height: Math.ceil(size.height * scale) }}>
+        <div className="mixer-cards" ref={cards} style={{ transform: `scale(${scale})` }}>{children}</div>
+      </div>
     </div>
   </section>;
 }
@@ -67,10 +73,13 @@ export function PadEditor({ children }: { children: ReactNode }) {
     const viewport = panel.current;
     const editor = content.current;
     if (!viewport || !editor) return;
-    const measure = () => setScale(Math.max(0.01, Math.min(1,
-      (viewport.clientWidth - 28) / Math.max(1, editor.offsetWidth),
-      (viewport.clientHeight - 28) / Math.max(1, editor.offsetHeight),
-    )));
+    const measure = () => {
+      if (viewport.clientHeight < 40 || viewport.clientWidth < 40 || !editor.offsetHeight) return;
+      setScale(Math.max(0.1, Math.min(1,
+        (viewport.clientWidth - 28) / editor.offsetWidth,
+        (viewport.clientHeight - 28) / editor.offsetHeight,
+      )));
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(viewport);
     observer.observe(editor);

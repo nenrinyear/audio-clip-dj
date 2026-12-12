@@ -788,8 +788,8 @@ function App() {
         switchClip();
       });
     };
-    return <>{!mixer && <><h2>クリップ設定</h2><div className="clip-identification"><strong>{draft?.name ?? "空き"}</strong><span>位置 {index + 1}</span></div></>}<button disabled={busy} onClick={() => void importPad(undefined, index)}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{reusableAssets.size > 0 && <label>プロジェクト内の音源を使う
-        <select value="" disabled={busy} onChange={event => void useExistingAssetAt(index, event.target.value)}>
+    return <>{!mixer && <><h2>クリップ設定</h2><div className="clip-identification"><strong>{draft?.name ?? "空き"}</strong><span>位置 {index + 1}</span></div></>}<button disabled={busy} onClick={() => void importPad(undefined, index)}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{(mixer || reusableAssets.size > 0) && <label>既存の音源
+        <select value="" disabled={busy || ![...reusableAssets.keys()].some(asset => asset !== draft?.asset)} onChange={event => void useExistingAssetAt(index, event.target.value)}>
           <option value="">音源を選択</option>
           {[...reusableAssets].filter(([asset]) => asset !== draft?.asset).map(([asset, label]) => <option key={asset} value={asset}>{label}</option>)}
         </select>
@@ -797,7 +797,8 @@ function App() {
         <label>名前<input value={draft.name} onChange={e => update({ ...draft, name: e.target.value })} /></label>
         <label>種別<select value={draft.kind} onChange={e => update({ ...draft, kind: e.target.value as Pad["kind"] })}><option value="effect">効果音</option><option value="bgm">BGM</option></select></label>
         <label>色<select value={draft.color ?? "neutral"} onChange={e => update({ ...draft, color: e.target.value as Pad["color"] })}><option value="neutral">標準</option><option value="blue">青</option><option value="green">緑</option><option value="amber">黄</option><option value="red">赤</option><option value="purple">紫</option></select></label>
-        {draft.kind === "effect" && <label>再生中にもう一度押したとき<select value={draft.repeat ?? "ignore"} onChange={e => update({ ...draft, repeat: e.target.value as Pad["repeat"] })}><option value="ignore">再生中は無視</option><option value="restart">頭から再生し直す</option></select></label>}
+        {draft.kind === "effect" ? <label>再押下<select value={draft.repeat ?? "ignore"} onChange={e => update({ ...draft, repeat: e.target.value as Pad["repeat"] })}><option value="ignore">無視</option><option value="restart">最初から</option></select></label>
+          : <label>ループ<select value={String(draft.looping)} onChange={e => update({ ...draft, looping: e.target.value === "true" })}><option value="false">オフ</option><option value="true">オン</option></select></label>}
         <label>キー<input value={draft.key ?? ""} maxLength={1} onChange={e => update({ ...draft, key: e.target.value || null })} /></label>
         <label>音量 {Math.round(draft.gain * 100)}%<input type="range" min="0" max="1" step="0.01" value={draft.gain} onChange={e => update({ ...draft, gain: Number(e.target.value) })} /></label>
         <Waveform
@@ -807,14 +808,14 @@ function App() {
           disabled={busy}
           onStart={startSeconds => update({ ...draft, startSeconds })}
         />
-        <div className="audition"><button disabled={busy || preparationStopped || !monitorDeviceId || monitorConflict} onClick={() => void audition(draft, true)}>試聴</button>{monitorActive && <button disabled={busy} onClick={() => void stopMonitor()}>試聴を停止</button>}{monitorConflict && <small className="conflict">試聴用チャンネルが会場と重なっています</small>}</div>
+        <div className="audition"><button disabled={busy || preparationStopped || !monitorDeviceId || monitorConflict} onClick={() => void audition(draft, true)}>試聴</button>{(mixer || monitorActive) && <button disabled={busy || !monitorActive} onClick={() => void stopMonitor()}>試聴停止</button>}{monitorConflict && !mixer && <small className="conflict">試聴用チャンネルが会場と重なっています</small>}</div>
         <label>開始（秒）<input type="number" min="0" step="0.1" value={draft.startSeconds} onChange={e => update({ ...draft, startSeconds: Number(e.target.value) })} /></label>
         <label>終了（秒・任意）<input type="number" min="0" step="0.1" value={draft.endSeconds ?? ""} onChange={e => update({ ...draft, endSeconds: e.target.value === "" ? null : Number(e.target.value) })} /></label>
         <label>フェードイン（ms）<input type="number" min="0" value={draft.fadeInMs ?? (draft.kind === "bgm" ? draft.fadeMs : 0)} onChange={event => update({ ...draft, fadeInMs: Number(event.target.value) })} /></label>
         <label>フェードアウト（ms）<input type="number" min="0" value={draft.fadeOutMs ?? draft.fadeMs} onChange={event => update({ ...draft, fadeOutMs: Number(event.target.value) })} /></label>
-        {draft.kind === "bgm" && <label className="check"><input type="checkbox" checked={draft.looping} onChange={e => update({ ...draft, looping: e.target.checked })} />ループ</label>}
         <label className="check"><input type="checkbox" checked={draft.enabled} onChange={e => update({ ...draft, enabled: e.target.checked })} />有効</label>
-        {selected === index && <p className="save-state" role="status">{saveState === "saved" ? "保存済み" : saveState === "pending" ? "変更を保存待ち" : saveState === "saving" ? "保存中" : "保存に失敗しました。設定を修正して再試行してください"}</p>}<div className="actions">{selected === index && <button className="primary" disabled={busy} onClick={() => savePad()}>保存</button>}<button disabled={busy} onClick={() => savePad(true, index)}>音源を外す</button></div>
+        {(mixer || selected === index) && <p className="save-state" role="status">{selected !== index || saveState === "saved" ? "保存済み" : saveState === "pending" ? "変更を保存待ち" : saveState === "saving" ? "保存中" : "保存に失敗しました"}</p>}
+        <div className="actions">{(mixer || selected === index) && <button className="primary" disabled={busy || selected !== index} onClick={() => savePad()}>保存</button>}<button disabled={busy} onClick={() => savePad(true, index)}>音源を外す</button></div>
       </fieldset>}</>;
   }
 
@@ -858,18 +859,19 @@ function App() {
                 await editPad(i);
               });
             }}>
-            <strong>{pad?.name ?? (mode === "prepare" ? "音源を追加" : "空き")}</strong>
+            <strong title={pad?.name}>{pad?.name ?? (mode === "prepare" ? "音源を追加" : "空き")}</strong>
             {pad && <small>{pad.kind === "bgm" ? "BGM" : "効果音"}{pad.key && ` · ${pad.key}`}{playing && " · 再生中"}</small>}
-            {padErrors[key] && <small className="pad-error">{padErrors[key]}</small>}
+            {padErrors[key] && !mixer && <small className="pad-error">{padErrors[key]}</small>}
           </button>
-          {active && pad?.enabled && <div className="cue-actions">
-            {playing && <><small>{playing.looping ? "次のループまで" : "残り"} {Math.ceil(playing.remainingSeconds)}秒</small><button onClick={() => void stopPad(pageIndex, i)}>停止</button></>}
-            <button disabled={!monitorDeviceId || busy} onClick={() => void auditionPad(pageIndex, i)}>試聴</button>
-            <button disabled={busy || adjustmentPending} aria-haspopup="dialog" onClick={() => {
+          {active && pad && (mixer || pad.enabled) && <div className="cue-actions">
+            {(mixer || playing) && <small className="cue-status" title={padErrors[key]}>{padErrors[key] ? "再生エラー" : playing ? `${playing.looping ? "次のループまで" : "残り"} ${Math.ceil(playing.remainingSeconds)}秒` : cueEdits[key] ? `次回 ${cueEdits[key].startSeconds.toFixed(2)}秒から` : pad.enabled ? "待機中" : "無効"}</small>}
+            {(mixer || playing) && <button disabled={!playing} onClick={() => void stopPad(pageIndex, i)}>停止</button>}
+            <button disabled={!pad.enabled || !monitorDeviceId || busy} onClick={() => void auditionPad(pageIndex, i)}>試聴</button>
+            <button disabled={!pad.enabled || busy || adjustmentPending} aria-haspopup="dialog" onClick={() => {
               setCueEditError("");
               setAdjusting({ page: pageIndex, pad: i });
             }}>編集</button>
-            {cueEdits[key] && <small>次回 {cueEdits[key].startSeconds.toFixed(2)}秒から</small>}
+            {!mixer && cueEdits[key] && <small>次回 {cueEdits[key].startSeconds.toFixed(2)}秒から</small>}
           </div>}
         </>;
         if (mixer) {

@@ -6,6 +6,7 @@ type WaveformData = { durationSeconds: number; peaks: number[] };
 export function Waveform({ directory, pad, onStart, disabled, marker = "start" }: { directory: string; pad: Pad; onStart: (seconds: number) => void; disabled: boolean; marker?: "start" | "end" }) {
   const [waveform, setWaveform] = useState<WaveformData | null>(null);
   const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   useEffect(() => {
     let active = true;
@@ -14,7 +15,7 @@ export function Waveform({ directory, pad, onStart, disabled, marker = "start" }
       if (active) setWaveform(result);
     }).catch(reason => { if (active) setError(String(reason)); });
     return () => { active = false; };
-  }, [directory, pad.asset]);
+  }, [directory, pad.asset, retry]);
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !waveform) return;
@@ -39,10 +40,12 @@ export function Waveform({ directory, pad, onStart, disabled, marker = "start" }
       ctx.fillStyle = "#fac0cf"; ctx.fillRect(Math.min(end, width - 2), 0, 2, height);
     }
   }, [waveform, pad.startSeconds, pad.endSeconds]);
-  if (error) return <p>波形を表示できません: {error}</p>;
-  if (!waveform) return <p>波形を読み込み中…</p>;
-  return <div className="waveform"><span>波形をクリックして{marker === "start" ? "開始" : "終了"}位置を設定</span><canvas ref={canvasRef} width={600} height={110} aria-label="音声波形。再生位置は数値入力でも変更できます" onClick={event => {
-    if (disabled) return;
+  return <div className="waveform">
+    <span>{marker === "start" ? "開始" : "終了"}位置を波形で選択</span>
+    <div className="waveform-surface">
+      <canvas ref={canvasRef} width={600} height={110} aria-label="音声波形。再生位置は数値入力でも変更できます"
+        style={{ visibility: waveform ? "visible" : "hidden" }} onClick={event => {
+    if (disabled || !waveform) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const position = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
     if (marker === "end") {
@@ -53,6 +56,12 @@ export function Waveform({ directory, pad, onStart, disabled, marker = "start" }
     const limit = Math.min(waveform.durationSeconds, pad.endSeconds ?? waveform.durationSeconds);
     const seconds = Math.min(position * waveform.durationSeconds, Math.max(0, limit - 0.001));
     onStart(Math.round(seconds * 1000) / 1000);
-  }} /><small>音源の長さ {waveform.durationSeconds.toFixed(2)} 秒</small></div>;
+      }} />
+      {!waveform && <div className="waveform-placeholder" role="status" title={error || undefined}>
+        {error ? <button type="button" disabled={disabled} onClick={() => { setError(""); setRetry(value => value + 1); }}>波形を再試行</button> : "読み込み中…"}
+      </div>}
+    </div>
+    <small className="waveform-detail" title={error || undefined}>{waveform ? `長さ ${waveform.durationSeconds.toFixed(2)} 秒` : error || " "}</small>
+  </div>;
 }
 

@@ -120,17 +120,9 @@ async fn import_audio(
 
 #[tauri::command]
 async fn load_waveform(directory: String, asset: String) -> Result<waveform::Waveform, String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static LATEST: AtomicU64 = AtomicU64::new(0);
-    let request = LATEST.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-    tauri::async_runtime::spawn_blocking(move || {
-        waveform::read(Path::new(&directory), &asset, || {
-            LATEST.load(Ordering::Relaxed) != request
-        })
-    })
-    .await
-    .map_err(|error| format!("波形を読み取れません: {error}"))?
+    tauri::async_runtime::spawn_blocking(move || waveform::read(Path::new(&directory), &asset))
+        .await
+        .map_err(|error| format!("波形を読み取れません: {error}"))?
 }
 
 #[tauri::command]

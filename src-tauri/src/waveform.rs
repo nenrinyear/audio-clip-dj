@@ -28,18 +28,11 @@ fn file_stamp(path: &Path) -> Option<(u64, SystemTime)> {
     Some((metadata.len(), metadata.modified().ok()?))
 }
 
-pub fn read(
-    directory: &Path,
-    asset: &str,
-    cancelled: impl Fn() -> bool,
-) -> Result<Waveform, String> {
+pub fn read(directory: &Path, asset: &str) -> Result<Waveform, String> {
     if !valid_asset_name(asset) {
         return Err("音源名が不正です".into());
     }
     let mut cache = WAVEFORMS.lock().map_err(|e| e.to_string())?;
-    if cancelled() {
-        return Err("波形の読み取りを中止しました".into());
-    }
     let path = directory.join("assets").join(asset);
     let stamp = file_stamp(&path);
     if let Some(index) = cache.iter().position(|entry| entry.path == path) {
@@ -51,7 +44,7 @@ pub fn read(
         }
     }
 
-    let waveform = calculate(&path, cancelled)?;
+    let waveform = calculate(&path)?;
     if let Some(stamp) = stamp.filter(|stamp| file_stamp(&path) == Some(*stamp)) {
         if cache.len() >= CACHE_SIZE {
             cache.pop_back();
@@ -67,17 +60,17 @@ pub fn read(
 
 // When header length is exact, collect all peaks in one pass. If it is missing
 // or differs from the decoded length, use the observed length on a second pass.
-fn calculate(path: &Path, cancelled: impl Fn() -> bool) -> Result<Waveform, String> {
+fn calculate(path: &Path) -> Result<Waveform, String> {
     // Inspect source samples directly so resampling cannot hide transient peaks.
     let mut decoder = StreamDecoder::open(path, 48_000)?;
     let estimated = decoder.estimated_source_frames().unwrap_or(0);
-    let (frames, peaks) = scan(&mut decoder, estimated, &cancelled)?;
+    let (frames, peaks) = scan(&mut decoder, estimated)?;
     let rate = decoder.source_rate().ok_or("音声データがありません")?;
     let peaks = if estimated == frames {
         peaks
     } else {
         let mut decoder = StreamDecoder::open(path, 48_000)?;
-        let (observed, peaks) = scan(&mut decoder, frames, &cancelled)?;
+        let (observed, peaks) = scan(&mut decoder, frames)?;
         if observed != frames || decoder.source_rate() != Some(rate) {
             return Err("波形の読み取り中に音源が変更されました".into());
         }
@@ -89,11 +82,7 @@ fn calculate(path: &Path, cancelled: impl Fn() -> bool) -> Result<Waveform, Stri
     })
 }
 
-fn scan(
-    decoder: &mut StreamDecoder,
-    expected_frames: u64,
-    cancelled: &impl Fn() -> bool,
-) -> Result<(u64, Vec<f32>), String> {
+fn scan(decoder: &mut StreamDecoder, expected_frames: u64) -> Result<(u64, Vec<f32>), String> {
     let bins = BINS.min(usize::try_from(expected_frames).unwrap_or(usize::MAX));
     let mut peaks = vec![0_f32; bins];
     let mut index = 0_u64;
@@ -102,9 +91,6 @@ fn scan(
         |bin: usize| ((bin as u128 + 1) * u128::from(expected_frames) / bins as u128) as u64;
     let mut bin_end = if bins == 0 { 0 } else { boundary(bin) };
     loop {
-        if cancelled() {
-            return Err("波形の読み取りを中止しました".into());
-        }
         let Some(packet) = decoder.source_packet()? else {
             break;
         };
@@ -156,13 +142,13 @@ mod tests {
             file.write_all(&sample.to_le_bytes()).unwrap();
         }
         file.flush().unwrap();
-        let result = calculate(file.path(), || false).unwrap();
+        let result = calculate(file.path()).unwrap();
         assert_eq!(result.peaks, vec![0.5, 0.25]);
         assert_eq!(result.duration_seconds, 2.0 / f64::from(rate));
     }
     #[test]
     fn asset_name_cannot_escape_the_project() {
-        assert!(read(Path::new("/tmp"), "../other.wav", || false).is_err());
-        assert!(read(Path::new("/tmp"), "C:other.wav", || false).is_err());
+        assert!(read(Path::new("/tmp"), "../other.wav").is_err());
+        assert!(read(Path::new("/tmp"), "C:other.wav").is_err());
     }
 }
