@@ -775,14 +775,18 @@ function App() {
         changeDraft({ ...draftRef.current, ...change });
         return;
       }
-      void run(async () => {
-        await flushDraft();
+      const switchClip = () => {
         const pad = projectRef.current?.pages[pageIndex]?.pads[index];
         if (!pad) return;
         contextRef.current = { directory, page: pageIndex, selected: index };
         setSelected(index);
         selectDraft(null);
         changeDraft({ ...pad, ...change });
+      };
+      if (savedRevision.current === revision.current) switchClip();
+      else void run(async () => {
+        await flushDraft();
+        switchClip();
       });
     };
     return <>{!mixer && <><h2>クリップ設定</h2><div className="clip-identification"><strong>{draft?.name ?? "空き"}</strong><span>位置 {index + 1}</span></div></>}<button disabled={busy} onClick={() => void importPad(undefined, index)}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{reusableAssets.size > 0 && <label>プロジェクト内の音源を使う
