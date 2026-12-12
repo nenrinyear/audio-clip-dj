@@ -10,7 +10,8 @@ import "./App.css";
 function App() {
   const [settingsRoot, setSettingsRoot] = useState<HTMLElement | null>(null);
   const popup = useRef<Window | null>(null);
-  const [settingsTab, setSettingsTab] = useState<"pads" | "output" | "notes">("pads");
+  const [rehearseFirst, setRehearseFirst] = useState(true);
+  const [editingNotes, setEditingNotes] = useState(false);
   const [rowLayout, setRowLayout] = useState(() => localStorage.getItem("cue-layout") === "row");
   const [adjusting, setAdjusting] = useState<string | null>(null);
   const [startOverrides, setStartOverrides] = useState<Record<string, number>>({});
@@ -63,10 +64,8 @@ function App() {
   const currentMode = useRef(mode);
   currentMode.current = mode;
   const previousMode = useRef<"rehearsal" | "live">("rehearsal");
-  const [testPlayed, setTestPlayed] = useState(false);
   const [preparationStopped, setPreparationStopped] = useState(false);
   const testHold = useRef<{ held: boolean; pending: boolean } | null>(null);
-  const [outputConfirmed, setOutputConfirmed] = useState(false);
   const [recoveryPending, setRecoveryPending] = useState(false);
   const generation = useRef<number | null>(null);
   const stopCount = useRef(0);
@@ -154,9 +153,9 @@ function App() {
     setStartOverrides({});
   }, [directory]);
 
-  function openSettings(tab: typeof settingsTab) {
-    setSettingsTab(tab);
-    if (tab === "notes") setNotes(page?.notes ?? "");
+  useEffect(() => setEditingNotes(false), [directory, pageIndex]);
+
+  function openPreferences() {
     if (popup.current && !popup.current.closed) {
       popup.current.focus();
       return;
@@ -164,14 +163,17 @@ function App() {
     const child = window.open("about:blank", "audio-clip-settings", "popup,width=1080,height=740");
     if (!child) { setMessage("設定ウィンドウを開けませんでした。"); return; }
     popup.current = child;
-    child.document.title = "Audio Clip DJ — 設定";
+    child.document.title = "Audio Clip DJ — 環境設定";
     document.querySelectorAll('style, link[rel="stylesheet"]').forEach(node => {
       child.document.head.append(node.cloneNode(true));
     });
     const root = child.document.createElement("main");
     root.className = "settings-window";
     child.document.body.append(root);
-    child.addEventListener("pagehide", () => setSettingsRoot(null), { once: true });
+    child.addEventListener("pagehide", () => {
+      endOutputTest();
+      setSettingsRoot(null);
+    }, { once: true });
     setSettingsRoot(root);
   }
 
@@ -227,7 +229,7 @@ function App() {
       await openOutputSettings("会場用の機器と端子を選択してください。");
       return;
     }
-    const targetMode = recoveryPending ? previousMode.current : "rehearsal";
+    const targetMode = recoveryPending ? previousMode.current : rehearseFirst ? "rehearsal" : "live";
     await run(async () => {
       const initialStopCount = stopCount.current;
       const monitorGeneration = await invoke<number>("monitor_generation");
@@ -237,7 +239,7 @@ function App() {
       const devices = await invoke<OutputDevice[]>("list_outputs");
       if (stopCount.current !== initialStopCount) return;
       if (!updateOutputs(devices)) {
-        openSettings("output");
+        openPreferences();
         setShowOutputs(true);
         throw new Error("保存した会場用の機器または端子が見つかりません。出力設定を確認してください。");
       }
@@ -292,7 +294,6 @@ function App() {
     });
   }
   async function enterLive() {
-    if (!outputConfirmed) { setMessage("出力設定でテスト音を確認してください。"); return; }
     await run(async () => {
       const initialStopCount = stopCount.current;
       await invoke("check_live_readiness");
@@ -313,8 +314,9 @@ function App() {
   async function leavePerformance() {
     await run(async () => {
       monitorEpoch.current += 1;
+      const expectedStopCount = stopCount.current + 1;
       reflectStop(recoveryPending ? stopReason : undefined);
-      await invoke("stop_all");
+      const monitorGeneration = await invoke<number>("stop_all");
       await invoke("close_performance");
       setAppliedRate(null);
       setPreparationStopped(true);
@@ -323,6 +325,9 @@ function App() {
         setShowOutputs(true);
         setMessage("会場用の機器と端子を確認し、「復帰」を押してください。テスト音は任意です。");
         updateOutputs(await invoke<OutputDevice[]>("list_outputs"));
+      } else if (await resumeAudio("resume_preparation", expectedStopCount, { monitorGeneration }) !== null) {
+        setPreparationStopped(false);
+        setStopReason("");
       }
     });
   }
@@ -384,8 +389,6 @@ function App() {
         if (status.failed) {
           generation.current = null;
           setRecoveryPending(true);
-          setOutputConfirmed(false);
-          setTestPlayed(false);
           setMode("stopped");
           setStopReason(status.failureReason ?? "会場出力の異常");
           setMessage(`${status.failureReason ?? "会場出力に異常があります"}。「復帰の出力設定を開く」から出力先を確認してください。`);
@@ -408,8 +411,6 @@ function App() {
 
   function selectVenueDevice(id: string) {
     endOutputTest();
-    setOutputConfirmed(false);
-    setTestPlayed(false);
     setAppliedRate(null);
     setOutputId(id);
     localStorage.setItem("outputDeviceId", id);
@@ -423,15 +424,13 @@ function App() {
       && device?.configurations.some(config => config.channels >= firstChannel + 2);
     if (!routeAvailable) {
       endOutputTest();
-      setOutputConfirmed(false);
-      setTestPlayed(false);
     }
     return routeAvailable;
   }
 
   async function openOutputSettings(instruction?: string) {
     await run(async () => {
-      openSettings("output");
+      openPreferences();
       setShowOutputs(true);
       const devices = await invoke<OutputDevice[]>("list_outputs");
       updateOutputs(devices);
@@ -474,13 +473,11 @@ function App() {
     const hold = { held: true, pending: true };
     testHold.current = hold;
     setMessage("");
-    if (!monitor) { setTestPlayed(false); setOutputConfirmed(false); }
     try {
       const token = await invoke<number>("start_output_test", { deviceId, firstChannel: channel, venueDeviceId: monitor ? outputId || null : null, venueFirstChannel: monitor ? firstChannel : null });
       if (!hold.held) { await invoke("stop_output_test"); return; }
       await invoke("activate_output_test", { token });
       if (hold.held) {
-        if (!monitor) setTestPlayed(true);
         const name = outputs.find(device => device.id === deviceId)?.name;
         const target = name ? `${name} / 出力` : monitor ? "試聴出力" : "会場出力";
         setMessage(`${target} ${channel + 1}–${channel + 2} のテスト音を再生中です。`);
@@ -627,13 +624,18 @@ function App() {
     }
     catch (error) { setMessage(`保存できません: ${String(error)}`); }
   }
+  useEffect(() => {
+    if (mode !== "prepare" || selected !== null || busy || !page) return;
+    void editPad(Math.max(0, page.pads.findIndex(Boolean)));
+  }, [mode, selected, busy, page]);
+
   async function selectPage(index: number) {
     try {
       await flushDraft();
       setPageIndex(index);
       const nextPage = projectRef.current?.pages[index];
       setNotes(nextPage?.notes ?? "");
-      if (mode === "prepare" && popup.current && !popup.current.closed) {
+      if (mode === "prepare") {
         const first = Math.max(0, nextPage?.pads.findIndex(Boolean) ?? 0);
         setSelected(first);
         selectDraft(nextPage?.pads[first] ?? null);
@@ -685,17 +687,17 @@ function App() {
   }
 
   useEffect(() => {
-    if (mode !== "prepare" || settingsTab !== "pads" || !settingsRoot || busy) return;
+    if (mode !== "prepare" || !project || busy) return;
     let active = true;
-    const listener = listen<[string[], number, number]>("settings-file-drop", ({ payload: [paths, x, y] }) => {
-      if (!active || !popup.current || paths.length !== 1) return;
-      const scale = popup.current.devicePixelRatio;
-      const target = settingsRoot.ownerDocument.elementFromPoint(x / scale, y / scale)
+    const listener = listen<[string[], number, number]>("clip-file-drop", ({ payload: [paths, x, y] }) => {
+      if (!active || paths.length !== 1) return;
+      const scale = window.devicePixelRatio;
+      const target = document.elementFromPoint(x / scale, y / scale)
         ?.closest<HTMLElement>("[data-drop-pad]");
       if (target && /\.(wav|mp3)$/i.test(paths[0])) void importPad(paths[0], Number(target.dataset.dropPad));
     });
     return () => { active = false; void listener.then(unlisten => unlisten()); };
-  }, [settingsRoot, settingsTab, pageIndex, mode, busy, directory]);
+  }, [project, pageIndex, mode, busy, directory, selected]);
 
   async function savePad(remove = false) {
     if (!projectRef.current || selected === null) return;
@@ -754,14 +756,38 @@ function App() {
   }
 
 
-  return <main>
+  return <main className="console">
     <div className={mode === "prepare" ? undefined : "performance-header"}>
-    <header><div><h1>Audio Clip DJ</h1><span className="status">{mode === "prepare" ? (preparationStopped ? `全停止中：${stopReason}` : "準備モード") : mode === "rehearsal" ? "リハーサル" : mode === "live" ? "本番中" : `全停止中：${stopReason}`}</span></div><div className="actions"><button className="emergency" onClick={stopAll}>全停止 Esc</button>{mode === "prepare" && preparationStopped && <button disabled={busy} onClick={resumePreparation}>操作を再開</button>}<button disabled={busy || mode !== "prepare"} onClick={() => { openSettings("output"); void refreshOutputs(); }}>出力機器</button>{project && <button disabled={busy || mode !== "prepare"} onClick={() => { openSettings("pads"); if (selected === null) void editPad(page?.pads.findIndex(Boolean) === -1 ? 0 : page?.pads.findIndex(Boolean) ?? 0); }}>設定</button>}<button disabled={busy || mode !== "prepare"} onClick={() => chooseProject(true)}>新規作成</button><button disabled={busy || mode !== "prepare"} onClick={() => chooseProject(false)}>開く</button></div></header>
-      {project && <nav className="stages" aria-label="進行段階">{(["prepare", "rehearsal", "live"] as const).map((stage, i) => <span key={stage} aria-current={mode === stage ? "step" : undefined}>{["設定", "リハーサル", "本番"][i]}</span>)}</nav>}
-      {project && <div className="transport">{mode === "prepare" ? <button disabled={busy || (preparationStopped && !recoveryPending)} className="primary" onClick={() => { if (!outputId) openSettings("output"); void startPerformance(); }}>{recoveryPending ? (previousMode.current === "live" ? "本番に復帰" : "リハーサルに復帰") : "リハーサルを開始"}</button> : <><button disabled={busy || mode !== "stopped" || recoveryPending} onClick={resumePerformance}>操作を再開</button><button disabled={busy || mode !== "rehearsal"} onClick={enterLive}>本番開始</button><button disabled={busy} onClick={() => { if (recoveryPending) openSettings("output"); void leavePerformance(); }}>{recoveryPending ? "復帰の出力設定を開く" : "準備画面に戻る"}</button></>}<span>出力先 {output?.backend ? `${output.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : output.backend} / ` : ""}{outputs.find(device => device.id === outputId)?.name || (outputId ? "選択済み" : "未選択")}{outputId ? ` / 出力 ${firstChannel + 1}–${firstChannel + 2}` : ""}{appliedRate !== null ? ` / ${appliedRate} Hz` : ""}{mode !== "prepare" && playback?.callbackFrames != null ? ` / バッファ ${playback.callbackFrames} フレーム（実測）` : ""}</span>{mode !== "prepare" && <><label className="master">マスター {Math.round(master * 100)}%<input type="range" min="0" max="1" step="0.01" value={master} onChange={e => { const value = Number(e.target.value); setMaster(value); void invoke("set_master", { gain: value }).catch(error => setMessage(String(error))); }} /></label><label className="master">BGM {Math.round(bgmGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={bgmGain} onChange={e => { const value = Number(e.target.value); setBgmGain(value); void invoke("set_group_gain", { bgm: true, gain: value }).catch(error => setMessage(String(error))); }} /></label><label className="master">効果音 {Math.round(effectGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={effectGain} onChange={e => { const value = Number(e.target.value); setEffectGain(value); void invoke("set_group_gain", { bgm: false, gain: value }).catch(error => setMessage(String(error))); }} /></label><meter min="0" max="1" value={playback?.peak ?? 0} aria-label="出力レベル" /></>}</div>}
+      <header className="console-header">
+        <div className="console-title">
+          <h1>Audio Clip DJ</h1>
+          <span className="status" role="status">{mode === "prepare" && !preparationStopped ? "素材設定" : mode === "rehearsal" ? "リハーサル" : mode === "live" ? "本番中" : `全停止中：${stopReason}`}</span>
+        </div>
+        <div className="actions console-tools">
+          {mode === "prepare" && <><button disabled={busy} onClick={() => void chooseProject(true)}>新規作成</button><button disabled={busy} onClick={() => void chooseProject(false)}>開く</button><button disabled={busy} onClick={refreshOutputs}>環境設定</button></>}
+          <div className="actions emergency-controls" role="group" aria-label="全停止と再開">
+            <button className="emergency" onClick={stopAll}>全停止 <kbd>Esc</kbd></button>
+            <button disabled={busy || !(mode === "stopped" || (mode === "prepare" && preparationStopped))} onClick={() => {
+              if (recoveryPending) {
+                if (mode === "prepare") void startPerformance();
+                else { openPreferences(); void leavePerformance(); }
+              } else if (mode === "prepare") void resumePreparation();
+              else void resumePerformance();
+            }}>{recoveryPending && mode === "stopped" ? "復帰の出力設定" : "操作を再開"}</button>
+          </div>
+        </div>
+      </header>
+      {project && <div className="transport">
+        {mode === "prepare" && !recoveryPending && <>
+          <label className="check rehearsal-option"><input type="checkbox" checked={rehearseFirst} disabled={busy} onChange={event => setRehearseFirst(event.target.checked)} />リハーサルを行う</label>
+          <button className="primary" disabled={busy || preparationStopped} onClick={startPerformance}>{rehearseFirst ? "リハーサルを開始" : "本番を開始"}</button>
+        </>}
+        {mode === "rehearsal" && <button className="primary" disabled={busy} onClick={enterLive}>本番を開始</button>}
+        {mode !== "prepare" && !recoveryPending && <button disabled={busy} onClick={leavePerformance}>素材設定に戻る</button>}
+        <span>出力先 {output?.backend ? `${output.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : output.backend} / ` : ""}{outputs.find(device => device.id === outputId)?.name || (outputId ? "選択済み" : "未選択")}{outputId ? ` / 出力 ${firstChannel + 1}–${firstChannel + 2}` : ""}{appliedRate !== null ? ` / ${appliedRate} Hz` : ""}{mode !== "prepare" && playback?.callbackFrames != null ? ` / バッファ ${playback.callbackFrames} フレーム（実測）` : ""}</span>{mode !== "prepare" && <><label className="master">マスター {Math.round(master * 100)}%<input type="range" min="0" max="1" step="0.01" value={master} onChange={e => { const value = Number(e.target.value); setMaster(value); void invoke("set_master", { gain: value }).catch(error => setMessage(String(error))); }} /></label><label className="master">BGM {Math.round(bgmGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={bgmGain} onChange={e => { const value = Number(e.target.value); setBgmGain(value); void invoke("set_group_gain", { bgm: true, gain: value }).catch(error => setMessage(String(error))); }} /></label><label className="master">効果音 {Math.round(effectGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={effectGain} onChange={e => { const value = Number(e.target.value); setEffectGain(value); void invoke("set_group_gain", { bgm: false, gain: value }).catch(error => setMessage(String(error))); }} /></label><meter min="0" max="1" value={playback?.peak ?? 0} aria-label="出力レベル" /></>}</div>}
       {performanceOpen && message && <div className="message" role="status">{message}</div>}
     </div>
-    {mode === "prepare" && showOutputs && settingsRoot && settingsTab === "output" && createPortal(<section className="output-settings"><h2>出力機器</h2><p>このコンピュータで使う会場用機器と試聴用機器を選択します。サンプルレートとバッファは機器の推奨値が初期値となり、実際に適用したサンプルレートを再生開始後に表示します。</p><label>会場用の出力方式
+    {mode === "prepare" && showOutputs && settingsRoot && createPortal(<section className="output-settings"><h2>環境設定・出力機器</h2><p>このコンピュータで使う会場用機器と試聴用機器を選択します。サンプルレートとバッファは機器の推奨値が初期値となり、実際に適用したサンプルレートを再生開始後に表示します。</p><label>会場用の出力方式
       <select value={outputBackend} disabled={busy} onChange={event => {
         setOutputBackendChoice(event.target.value);
         selectVenueDevice("");
@@ -775,13 +801,13 @@ function App() {
         {outputId && !devicesForBackend.some(device => device.id === outputId) && <option value={outputId}>保存した機器が見つかりません</option>}
         {devicesForBackend.map(device => <option key={device.id} value={device.id}>{device.name}</option>)}
       </select>
-    </label>{output && <label>会場用チャンネル<select value={firstChannel} disabled={busy} onChange={e => { const value = Number(e.target.value); endOutputTest(); setAppliedRate(null); setOutputConfirmed(false); setTestPlayed(false); setFirstChannel(value); localStorage.setItem(`outputChannel:${outputId}`, String(value)); }}>{!Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).includes(firstChannel) && <option value={firstChannel}>保存したチャンネルが見つかりません</option>}{Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>出力 {channel + 1}–{channel + 2}</option>)}</select></label>}{outputs.filter(device => device.id === outputId).map(device => <p key={device.id}>対応形式 {device.configurations.map(config => `${config.channels}ch ${config.minSampleRate}–${config.maxSampleRate} Hz ${config.sampleFormat}`).join(" / ") || "取得できません"}</p>)}<button disabled={busy || !output || firstChannel < 0 || firstChannel % 2 !== 0 || firstChannel + 2 > channelCount} {...testButton(false)}>{output ? `${output.name} の出力 ${firstChannel + 1}–${firstChannel + 2} を押してテスト` : "押して会場出力をテスト"}</button> <label className="check"><input type="checkbox" disabled={!testPlayed} checked={outputConfirmed} onChange={event => setOutputConfirmed(event.target.checked)} />選択した会場用出力でテスト音を確認した</label> <button disabled={busy} onClick={refreshOutputs}>再検出</button> <div className="monitor-settings"><h3>試聴出力</h3><p>会場と重ならない端子で音源を試聴できます。試聴の機器が切れても会場出力は継続します。</p><label>試聴用機器<select value={monitorDeviceId} onChange={e => { endOutputTest(); setMonitorDeviceId(e.target.value); localStorage.setItem("monitorDeviceId", e.target.value); setMonitorFirstChannel(Number(localStorage.getItem(`monitorChannel:${e.target.value}`) || "0")); setMonitorAppliedRate(null); setMonitorStatus(null); }}><option value="">未選択</option>{outputs.filter(device => !device.id.startsWith("exclusive:")).map(device => <option key={device.id} value={device.id}>{device.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : device.backend} / {device.name}</option>)}</select></label>{monitorOutput && <label>試聴用チャンネル<select value={monitorFirstChannel} onChange={e => { endOutputTest(); setMonitorFirstChannel(Number(e.target.value)); localStorage.setItem(`monitorChannel:${monitorDeviceId}`, String(e.target.value)); setMonitorAppliedRate(null); }}>{(monitorFirstChannel < 0 || monitorFirstChannel % 2 !== 0 || monitorFirstChannel + 2 > monitorChannelCount) && <option value={monitorFirstChannel}>保存したチャンネルが見つかりません</option>}{Array.from({ length: Math.floor(monitorChannelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>{outputId.replace(/^exclusive:/, "") === monitorDeviceId && channel === firstChannel ? `出力 ${channel + 1}–${channel + 2}（会場使用中）` : `出力 ${channel + 1}–${channel + 2}`}</option>)}</select></label>}{monitorConflict && <p className="conflict" role="alert">試聴用チャンネルは会場用チャンネルと重なっています。別の端子を選択してください。</p>}{!monitorConflict && monitorFirstChannel % 2 !== 0 && <p className="conflict" role="alert">ステレオのチャンネルペアを選択してください。</p>}<label className="master">試聴音量 {Math.round(monitorGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={monitorGain} onChange={e => { const value = Number(e.target.value); setMonitorGain(value); localStorage.setItem("monitorGain", String(value)); }} /></label>{monitorAppliedRate !== null && <small>試聴の適用サンプルレート {monitorAppliedRate} Hz</small>}{monitorStatus?.failed && <small className="conflict">試聴出力に異常があります（会場出力は継続中）</small>}<button disabled={busy || !monitorOutput || monitorConflict || monitorFirstChannel < 0 || monitorFirstChannel + 2 > monitorChannelCount} {...testButton(true)}>{monitorOutput ? `${monitorOutput.name} の出力 ${monitorFirstChannel + 1}–${monitorFirstChannel + 2} を押してテスト` : "押して試聴出力をテスト"}</button>{monitorActive && <button disabled={busy} onClick={() => void stopMonitor()}>試聴を停止</button>}<button onClick={() => { endOutputTest(); setShowOutputs(false); popup.current?.close(); }}>閉じる</button></div></section>, settingsRoot)}
+    </label>{output && <label>会場用チャンネル<select value={firstChannel} disabled={busy} onChange={e => { const value = Number(e.target.value); endOutputTest(); setAppliedRate(null); setFirstChannel(value); localStorage.setItem(`outputChannel:${outputId}`, String(value)); }}>{!Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).includes(firstChannel) && <option value={firstChannel}>保存したチャンネルが見つかりません</option>}{Array.from({ length: Math.floor(channelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>出力 {channel + 1}–{channel + 2}</option>)}</select></label>}{outputs.filter(device => device.id === outputId).map(device => <p key={device.id}>対応形式 {device.configurations.map(config => `${config.channels}ch ${config.minSampleRate}–${config.maxSampleRate} Hz ${config.sampleFormat}`).join(" / ") || "取得できません"}</p>)}<button disabled={busy || !output || firstChannel < 0 || firstChannel % 2 !== 0 || firstChannel + 2 > channelCount} {...testButton(false)}>{output ? `${output.name} の出力 ${firstChannel + 1}–${firstChannel + 2} を押してテスト` : "押して会場出力をテスト"}</button> <button disabled={busy} onClick={refreshOutputs}>再検出</button>{message && <p role="status">{message}</p>} <div className="monitor-settings"><h3>試聴出力</h3><p>会場と重ならない端子で音源を試聴できます。試聴の機器が切れても会場出力は継続します。</p><label>試聴用機器<select value={monitorDeviceId} disabled={busy} onChange={e => { endOutputTest(); setMonitorDeviceId(e.target.value); localStorage.setItem("monitorDeviceId", e.target.value); setMonitorFirstChannel(Number(localStorage.getItem(`monitorChannel:${e.target.value}`) || "0")); setMonitorAppliedRate(null); setMonitorStatus(null); }}><option value="">未選択</option>{outputs.filter(device => !device.id.startsWith("exclusive:")).map(device => <option key={device.id} value={device.id}>{device.backend.toLowerCase() === "wasapi" ? "WASAPI 共有" : device.backend} / {device.name}</option>)}</select></label>{monitorOutput && <label>試聴用チャンネル<select value={monitorFirstChannel} disabled={busy} onChange={e => { endOutputTest(); setMonitorFirstChannel(Number(e.target.value)); localStorage.setItem(`monitorChannel:${monitorDeviceId}`, String(e.target.value)); setMonitorAppliedRate(null); }}>{(monitorFirstChannel < 0 || monitorFirstChannel % 2 !== 0 || monitorFirstChannel + 2 > monitorChannelCount) && <option value={monitorFirstChannel}>保存したチャンネルが見つかりません</option>}{Array.from({ length: Math.floor(monitorChannelCount / 2) }, (_, index) => index * 2).map(channel => <option key={channel} value={channel}>{outputId.replace(/^exclusive:/, "") === monitorDeviceId && channel === firstChannel ? `出力 ${channel + 1}–${channel + 2}（会場使用中）` : `出力 ${channel + 1}–${channel + 2}`}</option>)}</select></label>}{monitorConflict && <p className="conflict" role="alert">試聴用チャンネルは会場用チャンネルと重なっています。別の端子を選択してください。</p>}{!monitorConflict && monitorFirstChannel % 2 !== 0 && <p className="conflict" role="alert">ステレオのチャンネルペアを選択してください。</p>}<label className="master">試聴音量 {Math.round(monitorGain * 100)}%<input type="range" min="0" max="1" step="0.01" value={monitorGain} disabled={busy} onChange={e => { const value = Number(e.target.value); setMonitorGain(value); localStorage.setItem("monitorGain", String(value)); }} /></label>{monitorAppliedRate !== null && <small>試聴の適用サンプルレート {monitorAppliedRate} Hz</small>}{monitorStatus?.failed && <small className="conflict">試聴出力に異常があります（会場出力は継続中）</small>}<button disabled={busy || !monitorOutput || monitorConflict || monitorFirstChannel < 0 || monitorFirstChannel + 2 > monitorChannelCount} {...testButton(true)}>{monitorOutput ? `${monitorOutput.name} の出力 ${monitorFirstChannel + 1}–${monitorFirstChannel + 2} を押してテスト` : "押して試聴出力をテスト"}</button>{monitorActive && <button disabled={busy} onClick={() => void stopMonitor()}>試聴を停止</button>}<button onClick={() => { endOutputTest(); setShowOutputs(false); popup.current?.close(); }}>閉じる</button></div></section>, settingsRoot)}
     {nameDialog && <div className="modal-backdrop"><form className="modal" onSubmit={event => { event.preventDefault(); void submitName(); }}><h2>{nameDialog.kind === "project" ? "プロジェクト名" : "ページ名"}</h2><label>名前<input autoFocus value={nameDialog.value} onChange={event => setNameDialog({ ...nameDialog, value: event.target.value })} /></label><div className="actions"><button type="submit" className="primary" disabled={busy || !nameDialog.value.trim()}>{nameDialog.kind === "renamePage" ? "保存" : "作成"}</button><button type="button" disabled={busy} onClick={() => setNameDialog(null)}>キャンセル</button></div></form></div>}
     {!performanceOpen && message && <div className="message" role="status">{message}</div>}
     {!performanceOpen && preparationErrors.length > 0 && <section aria-labelledby="preparation-errors">
       <h2 id="preparation-errors">音源の準備エラー</h2>
       <ul>{preparationErrors.map(error => <li key={`${error.page}-${error.pad}`}>
-        <button disabled={busy} onClick={() => (openSettings("pads"), void editPad(error.pad, error.page))}>
+        <button disabled={busy} onClick={() => void editPad(error.pad, error.page)}>
           {project?.pages[error.page]?.name} / {error.name} を開く
         </button> <span>{error.reason}</span>
       </li>)}</ul>
@@ -792,7 +818,7 @@ function App() {
       }}>ページ名を変更</button></>}</div></div>
       <section className="scene-tools">
         <div className="actions"><strong>{page?.name}</strong><button onClick={() => { localStorage.setItem("cue-layout", rowLayout ? "grid" : "row"); setRowLayout(!rowLayout); }}>{rowLayout ? "パッド表示" : "横1列表示"}</button>
-        {mode === "prepare" && <button onClick={() => openSettings("notes")}>台詞・進行メモを編集</button>}</div>
+        {mode === "prepare" && <button onClick={() => { setNotes(page?.notes ?? ""); setEditingNotes(!editingNotes); }}>{editingNotes ? "メモ編集を閉じる" : "台詞・進行メモを編集"}</button>}</div>
         {page?.notes && <p className="scene-notes">{page.notes}</p>}
       {mode !== "prepare" && playback?.playing.filter(voice => voice.page !== pageIndex).map(voice =>
         <div className="actions off-scene" key={`${voice.page}-${voice.pad}`}><span>{project.pages[voice.page]?.name} / {voice.name} · {voice.looping ? "次のループまで" : "残り"} {Math.ceil(voice.remainingSeconds)}秒</span><button onClick={() => void stopPad(voice.page, voice.pad)}>停止</button></div>)}
@@ -805,7 +831,36 @@ function App() {
         return <section className="cue" key={key}>
           <button className={`pad ${pad ? "filled" : ""} ${playing ? "playing" : ""}`} data-color={pad?.color ?? "neutral"}
             disabled={busy || mode === "stopped" || (active && !pad?.enabled)}
-            onClick={() => { if (mode === "prepare") { openSettings("pads"); void editPad(i); } else void playPad(pageIndex, i); }}>
+            data-drop-pad={mode === "prepare" ? i : undefined}
+            draggable={mode === "prepare" && !!pad && !busy}
+            aria-pressed={mode === "prepare" ? selected === i : undefined}
+            onClick={() => { if (mode === "prepare") void editPad(i); else void playPad(pageIndex, i); }}
+            onDragStart={event => event.dataTransfer.setData("application/x-audio-clip-pad", String(i))}
+            onDragOver={event => {
+              if (mode === "prepare" && event.dataTransfer.types.includes("application/x-audio-clip-pad")) {
+                event.preventDefault();
+                event.currentTarget.classList.add("drop-target");
+              }
+            }}
+            onDragLeave={event => event.currentTarget.classList.remove("drop-target")}
+            onDragEnd={() => document.querySelectorAll(".drop-target").forEach(element => element.classList.remove("drop-target"))}
+            onDrop={event => {
+              event.currentTarget.classList.remove("drop-target");
+              if (mode !== "prepare" || busy) return;
+              const value = event.dataTransfer.getData("application/x-audio-clip-pad");
+              if (!value) return;
+              event.preventDefault();
+              const from = Number(value);
+              if (!Number.isInteger(from) || from < 0 || from >= (page?.pads.length ?? 0) || from === i) return;
+              void run(async () => {
+                await flushDraft();
+                const next = structuredClone(projectRef.current!);
+                const pads = next.pages[pageIndex].pads;
+                [pads[from], pads[i]] = [pads[i], pads[from]];
+                await persist(next);
+                await editPad(i);
+              });
+            }}>
             <strong>{pad?.name ?? (mode === "prepare" ? "音源を追加" : "空き")}</strong>
             {pad && <small>{pad.kind === "bgm" ? "BGM" : "効果音"}{pad.key && ` · ${pad.key}`}{playing && " · 再生中"}</small>}
             {padErrors[key] && <small className="pad-error">{padErrors[key]}</small>}
@@ -837,50 +892,18 @@ function App() {
           </div>}
         </section>;
       })}</div>
-      {mode === "prepare" && settingsRoot && createPortal(<nav className="actions settings-nav">
-        <button className="emergency" onClick={stopAll}>全停止 Esc</button><button onClick={() => { setSettingsTab("pads"); if (selected === null) void editPad(0); }}>音源</button>
-        <button onClick={() => { setSettingsTab("output"); void refreshOutputs(); }}>出力</button>
-        <button onClick={() => { setSettingsTab("notes"); setNotes(page?.notes ?? ""); }}>シーンメモ</button>
-        {message && <small role="status">{message}</small>}
-      </nav>, settingsRoot)}
-      {mode === "prepare" && settingsRoot && settingsTab === "notes" && createPortal(<form onSubmit={event => {
+      {mode === "prepare" && editingNotes && <form className="notes-editor" onSubmit={event => {
         event.preventDefault();
         void run(async () => {
           await flushDraft();
           const next = structuredClone(projectRef.current!);
           next.pages[pageIndex].notes = notes;
           await persist(next);
+          setEditingNotes(false);
           setMessage("シーンメモを保存しました");
         });
-      }}><label>{page?.name}の台詞・進行メモ<textarea rows={8} value={notes} onChange={event => setNotes(event.target.value)} /></label><button disabled={busy}>保存</button></form>, settingsRoot)}
-      {mode === "prepare" && settingsRoot && settingsTab === "pads" && createPortal(<aside><h2>{page?.name}の音源</h2>
-      <div className="settings-slots">{page?.pads.map((item, index) => <button key={index} data-drop-pad={index} type="button" draggable={!!item && !busy} disabled={busy} className={selected === index ? "active" : undefined}
-        onClick={() => void editPad(index)}
-        onDragStart={event => event.dataTransfer.setData("application/x-audio-clip-pad", String(index))}
-        onDragOver={event => {
-          if (event.dataTransfer.types.includes("application/x-audio-clip-pad")) {
-            event.preventDefault();
-            event.currentTarget.classList.add("drop-target");
-          }
-        }}
-        onDragLeave={event => event.currentTarget.classList.remove("drop-target")}
-        onDragEnd={() => settingsRoot.querySelectorAll(".drop-target").forEach(element => element.classList.remove("drop-target"))}
-        onDrop={event => {
-          event.currentTarget.classList.remove("drop-target");
-          const value = event.dataTransfer.getData("application/x-audio-clip-pad");
-          if (!value) return;
-          event.preventDefault();
-          const from = Number(value);
-          if (!Number.isInteger(from) || from < 0 || from >= (page?.pads.length ?? 0) || from === index) return;
-          void run(async () => {
-            await flushDraft();
-            const next = structuredClone(projectRef.current!);
-            const pads = next.pages[pageIndex].pads;
-            [pads[from], pads[index]] = [pads[index], pads[from]];
-            await persist(next);
-            await editPad(index);
-          });
-        }}>{index + 1} {item?.name ?? "空き"}</button>)}</div>{selected === null ? <p>パッドを選択してください。</p> : <><p>{draft?.name ?? "空き"} · 位置 {selected + 1}</p><button disabled={busy} onClick={() => void importPad()}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{reusableAssets.size > 0 && <label>プロジェクト内の音源を使う
+      }}><label>{page?.name}の台詞・進行メモ<textarea rows={8} value={notes} onChange={event => setNotes(event.target.value)} /></label><button disabled={busy}>保存</button></form>}
+      {mode === "prepare" && <aside className="clip-editor" aria-label="クリップ設定">{selected === null ? <button disabled={busy} onClick={() => void editPad(Math.max(0, page?.pads.findIndex(Boolean) ?? 0))}>クリップ設定を開く</button> : <><h2>クリップ設定</h2><div className="clip-identification"><strong>{draft?.name ?? "空き"}</strong><span>位置 {selected + 1}</span></div><button disabled={busy} onClick={() => void importPad()}>{draft ? "音源を差し替え" : "音源を取り込む"}</button>{reusableAssets.size > 0 && <label>プロジェクト内の音源を使う
         <select value="" disabled={busy} onChange={event => useExistingAsset(event.target.value)}>
           <option value="">音源を選択</option>
           {[...reusableAssets].filter(([asset]) => asset !== draft?.asset).map(([asset, label]) => <option key={asset} value={asset}>{label}</option>)}
@@ -907,7 +930,7 @@ function App() {
         {draft.kind === "bgm" && <label className="check"><input type="checkbox" checked={draft.looping} onChange={e => changeDraft({ ...draft, looping: e.target.checked })} />ループ</label>}
         <label className="check"><input type="checkbox" checked={draft.enabled} onChange={e => changeDraft({ ...draft, enabled: e.target.checked })} />有効</label>
         <p className="save-state" role="status">{saveState === "saved" ? "保存済み" : saveState === "pending" ? "変更を保存待ち" : saveState === "saving" ? "保存中" : "保存に失敗しました。設定を修正して再試行してください"}</p><div className="actions"><button className="primary" disabled={busy} onClick={() => savePad()}>今すぐ保存</button><button disabled={busy} onClick={() => savePad(true)}>パッドを消去</button></div>
-      </fieldset>}</>}</aside>, settingsRoot)}
+      </fieldset>}</>}</aside>}
     </>}
   </main>;
 }

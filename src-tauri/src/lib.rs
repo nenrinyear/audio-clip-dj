@@ -440,7 +440,7 @@ pub fn run() {
                     }
                     match tauri::WebviewWindowBuilder::new(&handle, "settings", tauri::WebviewUrl::External(url))
                         .window_features(features)
-                        .title("Audio Clip DJ — 設定")
+                        .title("Audio Clip DJ — 環境設定")
                         .build()
                     {
                         Ok(window) => NewWindowResponse::Create { window },
@@ -451,10 +451,10 @@ pub fn run() {
             Ok(())
         })
         .on_webview_event(|webview, event| {
-            if webview.label() == "settings"
+            if webview.label() == "main"
                 && let tauri::WebviewEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position }) = event
             {
-                let _ = webview.emit_to("main", "settings-file-drop", (paths, position.x, position.y));
+                let _ = webview.emit_to("main", "clip-file-drop", (paths, position.x, position.y));
             }
         })
         .on_window_event(|window, event| {
